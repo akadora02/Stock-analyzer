@@ -7,7 +7,7 @@ from plotly.subplots import make_subplots
 import analysis as A
 import data as D
 
-st.set_page_config(page_title="Stock Analyzer V2", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V2.1", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -42,7 +42,7 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V2")
+st.title("Stock Analyzer V2.1")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 
 tab_auto, tab_csv, tab_demo, tab_batch = st.tabs(["자동 수집", "CSV 업로드", "예시", "일괄 분석"])
@@ -105,6 +105,18 @@ with tab_batch:
         st.caption("최대 20종목. ETF 여부는 자동 확인하지 않습니다.")
 if df is None:
     st.stop()
+
+with st.expander("데이터 수집 진단", expanded=True):
+    st.write(f"{name} / {source} / {len(df)}거래일 / {df.index[-1]:%Y-%m-%d}")
+    diag = df.attrs.get('diagnostics', {})
+    st.write(diag.get('sources', {}))
+    for col, label in [('amount','실제 거래대금'),('foreign','외국인 순매수'),('inst','기관 순매수')]:
+        count = int(df[col].notna().sum()) if col in df else 0
+        recent = int(df[col].tail(20).notna().sum()) if col in df else 0
+        st.write(f"{label}: {count}/{len(df)}일, 최근 20일 {recent}/20일")
+        if count < len(df): st.warning(f"{label} 누락: 해당 조건은 확인 불가로 처리해야 합니다.")
+    for err in diag.get('errors', []): st.warning(err)
+    st.caption("삼성전자 진단은 자동 수집에 005930 입력. 누락값은 0으로 대체하지 않습니다.")
 
 try:
     R = A.analyze(df)

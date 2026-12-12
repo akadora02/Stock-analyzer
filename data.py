@@ -115,42 +115,60 @@ def _naver_flows(code: str, pages: int) -> pd.DataFrame:
     return d.drop_duplicates("date").set_index("date").sort_index()
 
 
-def fetch_naver(code: str, days: int = 160) -> pd.DataFrame:
-    price = _naver_prices(code, pages=int(np.ceil(days / 10)) + 1)
-    try:
-        flow = _naver_flows(code, pages=int(np.ceil(days / 20)) + 1)
-        df = price.join(flow[["foreign", "inst"]], how="left")
-    except Exception:
-        df = price  # 수급 없이 가격 지표만
-    return df.iloc[-days:]
-
-
-def fetch_pykrx(code: str, days: int = 160) -> pd.DataFrame:
-    from pykrx import stock  # 지연 import: 설치/로그인 문제가 있어도 앱은 뜬다
-    end = pd.Timestamp.today().strftime("%Y%m%d")
-    start = (pd.Timestamp.today() - pd.Timedelta(days=int(days * 1.6))).strftime("%Y%m%d")
-    o = stock.get_market_ohlcv_by_date(start, end, code)
-    o = o.rename(columns={"시가": "open", "고가": "high", "저가": "low", "종가": "close", "거래량": "volume"})
-    df = o[["open", "high", "low", "close", "volume"]]
-    try:
-        t = stock.get_market_trading_volume_by_date(start, end, code)
-        df = df.join(t.rename(columns={"외국인합계": "foreign", "기관합계": "inst"})[["foreign", "inst"]])
-    except Exception:
-        pass
-    return df.iloc[-days:]
-
-
-def fetch(code: str, days: int = 160) -> tuple[pd.DataFrame, str]:
-    errs = []
-    for name, fn in (("네이버 금융", fetch_naver), ("KRX(pykrx)", fetch_pykrx)):
+def _collect(code, days):
+    errors = []
+    sources = {}
+    def attempt(label, fn):
         try:
-            df = fn(code, days)
-            if len(df) >= 60:
-                return df, name
-            errs.append(f"{name}: 데이터 {len(df)}일")
-        except Exception as e:  # noqa: BLE001
-            errs.append(f"{name}: {type(e).__name__} {e}")
-    raise RuntimeError(" / ".join(errs))
+            d = fn()
+            if d.empty:
+                raise ValueError("빈 데이터")
+            return d
+        except Exception as e:
+            errors.append(f"{label}: {type(e).__name__}: {e}")
+            return pd.DataFrame()
+    end = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d")
+    start = (pd.Timestamp.now(tz="Asia/Seoul") - pd.Timedelta(days=int(days*2)+30)).strftime("%Y%m%d")
+    def krx_price():
+        from pykrx import stock
+        return stock.get_market_ohlcv_by_date(start,end,code,adjusted=False).rename(columns={"시가":"open","고가":"high","저가":"low","종가":"close","거래량":"volume","거래대금":"amount"})
+    def krx_flow():
+        from pykrx import stock
+        return stock.get_market_trading_volume_by_date(start,end,code).rename(columns={"외국인합계":"foreign","기관합계":"inst"})[["foreign","inst"]]
+    n = attempt("네이버 시세", lambda: _naver_prices(code,int(np.ceil(days/10))+1))
+    k = attempt("KRX 시세", krx_price)
+    cols = ["open","high","low","close","volume"]
+    def clean(d):
+        if not set(cols).issubset(d.columns): return pd.DataFrame(columns=cols)
+        return d.dropna(subset=cols).loc[lambda x:(x.close>0)&(x.volume>=0)]
+    n,k=clean(n),clean(k)
+    # Prefer a single price source; do not splice adjusted and unadjusted bars.
+    use_k = len(k)>=60 and (len(n)<60 or (k.index.max()>=n.index.max() and len(k)>=min(days,len(n))))
+    base = k if use_k else n
+    if len(base)<60: raise RuntimeError("시세 60일 미만 / "+" / ".join(errors))
+    df=base[cols].tail(days).copy()
+    sources['price']='KRX(pykrx)' if use_k else '네이버 금융'
+    if 'amount' in k:
+        # Match volume and close before attaching actual turnover.
+        match=(k.close.reindex(df.index)==df.close)&(k.volume.reindex(df.index)==df.volume)
+        df['amount']=k.amount.reindex(df.index).where(match & (k.amount.reindex(df.index)>=0))
+    else: df['amount']=np.nan
+    nf=attempt('네이버 수급',lambda:_naver_flows(code,int(np.ceil(days/20))+1))
+    kf=pd.DataFrame()
+    if any(c not in nf or nf[c].reindex(df.index).isna().any() for c in ['foreign','inst']):
+        kf=attempt('KRX 수급',krx_flow)
+    for c in ['foreign','inst']:
+        x=nf[c].reindex(df.index) if c in nf else pd.Series(np.nan,index=df.index)
+        y=kf[c].reindex(df.index) if c in kf else pd.Series(np.nan,index=df.index)
+        sources[c]=f"네이버 {x.notna().sum()}일 / KRX 보완 {(x.isna() & y.notna()).sum()}일"
+        df[c]=x.combine_first(y)
+    sources['amount']='KRX 실제 거래대금 (원), 시세 일치 날짜만'
+    df.attrs['diagnostics']={'sources':sources,'errors':errors,'requested':days}
+    return df,sources['price']
+
+
+def fetch(code: str, days: int = 160):
+    return _collect(code,days)
 
 
 def parse_csv(file) -> pd.DataFrame:
