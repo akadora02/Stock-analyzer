@@ -7,12 +7,12 @@ from plotly.subplots import make_subplots
 import analysis as A
 import data as D
 
-st.set_page_config(page_title="Stock Analyzer V2.2", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.0", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
 arrow = lambda s: "▲" if s > 0 else "▼" if s < 0 else "■"
-f0 = lambda x: f"{x:,.0f}"
+f0 = lambda x: f"{x:,.2f}" if market=="US" else f"{x:,.0f}"
 
 
 def qty(n: float) -> str:
@@ -32,8 +32,10 @@ def show(fig):
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def load(code: str, days: int):
-    return D.fetch(code, days)
+def load(code: str, days: int, market="KR"):
+    if market=="US": return D.yahoo(code, market, days=days)
+    try: return D.fetch(code, days)
+    except Exception: return D.yahoo(code, market, days=days)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -42,21 +44,22 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V2.2")
+st.title("Stock Analyzer V3.0")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 
 tab_auto, tab_csv, tab_demo, tab_batch = st.tabs(["자동 수집", "CSV 업로드", "예시", "일괄 분석"])
 df, name, source = None, "", ""
 
 with tab_auto:
-    q = st.text_input("종목명 또는 6자리 코드", placeholder="삼성전자 또는 005930")
-    days = st.slider("분석 기간 (거래일)", 100, 300, 160, 20)
+    market = st.radio("시장", ["KR", "US"], horizontal=True)
+    q = st.text_input("종목명 또는 코드 / 미국 티커", placeholder="005930 또는 NVDA")
+    days = st.slider("분석 기간 (거래일)", 100, 500, 400, 20)
     go_btn = st.button("분석하기", type="primary")
     if go_btn or q:
         if not q.strip():
             st.info("종목명이나 코드를 입력하세요.")
         else:
-            hits = lookup(q)
+            hits = lookup(q) if market=="KR" else [(q.upper(),q.upper())]
             if not hits:
                 st.error("종목을 찾지 못했습니다. 6자리 종목코드로 입력해 보세요.")
             else:
@@ -64,7 +67,7 @@ with tab_auto:
                 nm, code = next((n, c) for n, c in hits if f"{n} ({c})" == label)
                 with st.spinner("데이터를 가져오는 중..."):
                     try:
-                        df, source = load(code, days)
+                        df, source = load(code, days, market)
                         name = nm
                     except Exception as e:  # noqa: BLE001
                         st.error("데이터를 가져오지 못했습니다. 잠시 후 다시 시도하거나 CSV 탭을 이용하세요.")
@@ -106,6 +109,29 @@ with tab_batch:
 if df is None:
     st.stop()
 
+st.subheader("멀티 타임프레임 차트")
+frame=st.selectbox("봉 단위",["일봉","주봉","월봉","1분","5분","15분","30분","60분"])
+try:
+    chart=df if frame=="일봉" else D.resample_bars(df,"W-FRI" if frame=="주봉" else "M") if frame in ["주봉","월봉"] else D.yahoo(code,market,frame.replace("분","m"))[0] if q and source not in ["업로드 파일","예시 데이터"] else (_ for _ in ()).throw(ValueError("분봉은 자동 수집 종목만 지원"))
+    fig0=make_subplots(rows=2,cols=1,shared_xaxes=True,row_heights=[.8,.2])
+    fig0.add_trace(go.Candlestick(x=chart.index,open=chart.open,high=chart.high,low=chart.low,close=chart.close,increasing_line_color=UP,decreasing_line_color=DOWN),1,1)
+    for n in [14,34]:
+        t=A.supertrend(chart,n,2); fig0.add_trace(go.Scatter(x=chart.index,y=t.line,name=f"ST {n}"),1,1)
+    fig0.add_trace(go.Bar(x=chart.index,y=chart.volume,name="거래량"),2,1)
+    fig0.update_layout(xaxis_rangeslider_visible=False,height=450); show(fig0)
+    if len(chart)>=60: st.write("선택 봉 전환 등급:",A.reversal(chart)['grade'])
+    st.caption("미완료 봉 포함 가능. 아래 종합 분석은 일봉 기준.")
+except Exception as e: st.warning(f"선택 봉 조회 실패: {e}")
+st.subheader("보유 종목 분석")
+buy=st.number_input("평균 매수가 (현지 통화)",min_value=0.0,step=0.01 if market=="US" else 100.0)
+quantity=st.number_input("보유 수량",min_value=0.0,value=1.0)
+if buy>0:
+    p=A.position(df,buy); st.metric("수익률",f"{p['return_pct']:+.2f}%"); st.metric("평가손익",f0((df.close.iloc[-1]-buy)*quantity)); st.write(p['verdict']); st.write("지지 후보",p['stop'],"저항 후보",p['target'],"현재가 기준 손익비",p['rr']); st.write(f"매수가의 현재 POC 대비 거리: {p['buy_vs_poc']:+.2f}%")
+    st.caption("현재 데이터 기준 평가이며 매수 당시 평가가 아닙니다. 지지·저항은 보장되지 않습니다.")
+if market=="KR":
+    st.subheader("A~E 조건 확인 (현재 종목)")
+    st.write({k:"충족" if v is True else "미충족" if v is False else "확인 불가" for k,v in A.screens(df).items()})
+    st.caption("KB 거래량 급증 및 연중 신고가 정의는 잠정 구현. 전체 시장 검색 아님.")
 with st.expander("데이터 수집 진단", expanded=True):
     st.write(f"{name} / {source} / {len(df)}거래일 / {df.index[-1]:%Y-%m-%d}")
     diag = df.attrs.get('diagnostics', {})
@@ -134,7 +160,7 @@ a,b=st.columns(2)
 a.metric("전환 단계",V['grade']); b.metric("전환 체크 점수",V['score'])
 st.caption("임시 규칙 기반 점수이며 상승 확률이 아닙니다. 장중 데이터는 잠정 신호입니다.")
 for k,v in V['checks'].items(): st.write(("✓ " if v else "— ")+k)
-st.write(f"10일 돌파 관찰: {V['trigger']:,.0f}원 / 20일 저가 이탈 경고: {V['invalid']:,.0f}원")
+st.write(f"10일 돌파 관찰: {V['trigger']:,.0f} / 20일 저가 이탈 경고: {V['invalid']:,.0f}")
 w=A.weekly(df)
 st.write("주봉: "+(w['grade'] if w else "60개 완료 주봉 부족"))
 st.caption("14/34 기간 표준 SuperTrend 사용. TradingView Dual RMA 원본과 동일하지 않습니다.")

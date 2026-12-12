@@ -389,3 +389,34 @@ def weekly(df):
     if df.index[-1].weekday()!=4: w=w.iloc[:-1]
     if len(w)<60: return None
     return reversal(w)
+
+
+def screens(df):
+    c,v=df.close,df.volume
+    de=lambda n: 2*ema(c,n)-ema(ema(c,n),n)
+    cross=lambda a,b: bool(a.iloc[-1]>b.iloc[-1] and a.iloc[-2]<=b.iloc[-2])
+    rise=lambda s: bool((s.diff().tail(2)>0).all())
+    amt=df.get('amount',pd.Series(np.nan,index=df.index))
+    def amount(n,limit):
+        x=amt.tail(n); return bool(x.mean()>=limit) if len(x)==n and x.notna().all() else None
+    def flow(col,n):
+        x=df.get(col,pd.Series(np.nan,index=df.index)).tail(10); return bool((x>=1).sum()>=n) if len(x)==10 and x.notna().all() else None
+    def combine(*x): return False if False in x else None if None in x else True
+    o=obv(df); a=adx(df); up=rise(o); du=rise(de(5)); vol=(v/v.rolling(3).mean()-1).tail(3)
+    # provisional interpretation of KB period volume surge
+    surge=bool(vol.between(.3,.8).any())
+    high=c.rolling(252,min_periods=252).max(); annual=bool((c.tail(60)>=high.tail(60)).any()) if len(c)>=311 else None
+    return {'A':combine(surge,up,du,flow('foreign',3),flow('inst',2),amount(20,1e10)), 'B':combine(cross(de(5),de(20)),cross(v.rolling(5).mean(),v.rolling(20).mean()),amount(1,3e10)), 'C':combine(cross(o.rolling(5).mean(),o.rolling(20).mean()),amount(1,3e10),annual), 'D':combine(amount(1,3e10),up,du), 'E':combine(up,du,amount(1,1e10),bool(a.pdi.iloc[-1]>a.mdi.iloc[-1]),bool(c.tail(20).max()/c.tail(20).min()<=1.2),bool(c.iloc[-1]>c.rolling(20).mean().iloc[-1]))}
+
+
+def position(df,buy):
+    r=analyze(df); cp=float(df.close.iloc[-1]); z=zones(r)
+    support=[float(r['lo20'])]+[k['hi'] for k in z['dn']]
+    if r['st_dir']>0: support.append(r['st_line'])
+    support=[x for x in support if 0<x<cp]
+    stop=max(support) if support else None
+    targets=[r['hi55']]+[k['lo'] for k in z['up']]; targets=[x for x in targets if x>cp]
+    target=min(targets) if targets else None
+    rr=(target-cp)/(cp-stop) if target and stop else None
+    verdict='손절·축소 검토: 이전 20봉 저가 이탈' if cp<r['lo20'] else '보유 유지 검토' if r['score']>=20 else '비중 축소 검토' if r['score']<=-55 else '관망 및 지지 확인'
+    return dict(return_pct=(cp/buy-1)*100,stop=stop,target=target,rr=rr,verdict=verdict,poc=r['prof']['poc_range'],buy_vs_poc=(buy/np.mean(r['prof']['poc_range'])-1)*100)

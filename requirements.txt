@@ -7,3 +7,6 @@ lxml>=5.0
 pykrx>=1.0.45
 
 finance-datareader>=0.9.96
+html5lib>=1.1
+beautifulsoup4>=4.12
+yfinance>=0.2.54

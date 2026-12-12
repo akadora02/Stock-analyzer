@@ -221,3 +221,18 @@ def parse_csv(file) -> pd.DataFrame:
     for c in out.columns.drop("date"):
         out[c] = out[c].map(_num)
     return out.dropna(subset=["date", "open", "high", "low", "close", "volume"]).set_index("date").sort_index()
+
+
+def yahoo(code, market='US', interval='1d', days=400):
+    import yfinance as yf
+    symbols=[code] if market=='US' else [code+'.KS',code+'.KQ']
+    for symbol in symbols:
+        d=yf.Ticker(symbol).history(period=('2y' if interval=='1d' else '7d' if interval=='1m' else '60d'),interval=interval,auto_adjust=False)
+        if not d.empty:
+            d=d.rename(columns=str.lower)[['open','high','low','close','volume']].dropna()
+            d.index=d.index.tz_localize(None) if d.index.tz is not None else d.index
+            return d.tail(days) if interval=='1d' else d, 'Yahoo Finance '+symbol
+    raise ValueError('Yahoo 시세 없음')
+
+def resample_bars(d, rule):
+    return d.resample(rule).agg({'open':'first','high':'max','low':'min','close':'last','volume':'sum'}).dropna()
