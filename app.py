@@ -1,0 +1,230 @@
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from plotly.subplots import make_subplots
+
+import analysis as A
+import data as D
+
+st.set_page_config(page_title="수급 매물대 분석기", page_icon="📈", layout="centered")
+
+UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
+tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
+arrow = lambda s: "▲" if s > 0 else "▼" if s < 0 else "■"
+f0 = lambda x: f"{x:,.0f}"
+
+
+def qty(n: float) -> str:
+    a, s = abs(n), "-" if n < 0 else "+"
+    if a >= 1e8:
+        return f"{s}{a / 1e8:.2f}억주"
+    if a >= 1e4:
+        return f"{s}{a / 1e4:,.0f}만주"
+    return f"{s}{a:,.0f}주"
+
+
+def show(fig):
+    try:
+        st.plotly_chart(fig, width="stretch")
+    except TypeError:
+        st.plotly_chart(fig, use_container_width=True)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load(code: str, days: int):
+    return D.fetch(code, days)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def lookup(q: str):
+    return D.search_code(q)
+
+
+# ---------------- 입력 ----------------
+st.title("수급 매물대 분석기")
+st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
+
+tab_auto, tab_csv, tab_demo = st.tabs(["자동 수집", "CSV 업로드", "예시"])
+df, name, source = None, "", ""
+
+with tab_auto:
+    q = st.text_input("종목명 또는 6자리 코드", placeholder="삼성전자 또는 005930")
+    days = st.slider("분석 기간 (거래일)", 100, 300, 160, 20)
+    go_btn = st.button("분석하기", type="primary")
+    if go_btn or q:
+        if not q.strip():
+            st.info("종목명이나 코드를 입력하세요.")
+        else:
+            hits = lookup(q)
+            if not hits:
+                st.error("종목을 찾지 못했습니다. 6자리 종목코드로 입력해 보세요.")
+            else:
+                label = st.selectbox("종목 선택", [f"{n} ({c})" for n, c in hits]) if len(hits) > 1 else f"{hits[0][0]} ({hits[0][1]})"
+                nm, code = next((n, c) for n, c in hits if f"{n} ({c})" == label)
+                with st.spinner("데이터를 가져오는 중..."):
+                    try:
+                        df, source = load(code, days)
+                        name = nm
+                    except Exception as e:  # noqa: BLE001
+                        st.error("데이터를 가져오지 못했습니다. 잠시 후 다시 시도하거나 CSV 탭을 이용하세요.")
+                        st.code(str(e))
+
+with tab_csv:
+    st.write("필수 열: 날짜, 시가, 고가, 저가, 종가, 거래량 / 선택 열: 외국인, 기관 (일별 순매수 수량, 매도 우위는 음수)")
+    up = st.file_uploader("CSV 파일", type=["csv", "txt", "tsv"])
+    if up is not None:
+        try:
+            df, name, source = D.parse_csv(up), up.name.rsplit(".", 1)[0], "업로드 파일"
+        except Exception as e:  # noqa: BLE001
+            st.error(str(e))
+
+with tab_demo:
+    st.write("임의로 만든 예시 데이터로 화면 구성을 확인합니다.")
+    if st.button("예시 데이터 보기"):
+        df, name, source = A.sample_data(), "예시 종목", "예시 데이터"
+
+if df is None:
+    st.stop()
+
+try:
+    R = A.analyze(df)
+except Exception as e:  # noqa: BLE001
+    st.error(str(e))
+    st.stop()
+
+d = R["df"]
+last = R["last"]
+cp = last["close"]
+Z = A.zones(R)
+
+# ---------------- 요약 ----------------
+st.divider()
+st.caption(f"{name} · {d.index[-1]:%Y-%m-%d} 종가 · 출처: {source}")
+c1, c2 = st.columns([3, 2])
+c1.metric("종가", f0(cp), f"{R['chg'] * 100:+.2f}%", delta_color="inverse")
+vt, vs = R["verdict"]
+c2.markdown(f"**종합 판정**\n\n### :{tone(vs)}[{vt}]")
+g = go.Figure(go.Indicator(mode="gauge+number", value=R["score"],
+                           number={"suffix": "점", "font": {"size": 22}},
+                           gauge={"axis": {"range": [-100, 100]}, "bar": {"color": UP if R["score"] > 0 else DOWN, "thickness": 0.3},
+                                  "steps": [{"range": [-100, -20], "color": "rgba(29,91,204,.18)"},
+                                            {"range": [-20, 20], "color": "rgba(138,148,163,.18)"},
+                                            {"range": [20, 100], "color": "rgba(211,48,44,.18)"}]}))
+g.update_layout(height=170, margin=dict(l=20, r=20, t=10, b=0))
+show(g)
+st.caption(" · ".join(f"{k} {w * s:+.1f}/{w}" for k, (w, s, _) in R["sig"].items())
+           + ". 거래량 지표(CMF·OBV·RVOL)는 신호가 겹쳐 하나로 묶어 가중치를 줄였습니다.")
+
+# ---------------- 수급 ----------------
+st.subheader("외국인·기관 수급")
+if R["comb"]:
+    cols = st.columns(len(R["flows"]))
+    for col, f in zip(cols, R["flows"].values()):
+        with col:
+            st.markdown(f"**{f['name']}**  :{tone(f['sig'])}[{arrow(f['sig'])} {f['label']}]")
+            st.markdown(f"5일 {qty(f['s5'])}  \n20일 {qty(f['s20'])}  \n60일 {qty(f['s60'])}  \n20일 거래량 대비 {f['ratio20'] * 100:+.1f}%")
+    cb = R["comb"]
+    st.markdown(f"**외국인+기관**  :{tone(cb['sig'])}[{arrow(cb['sig'])} {cb['label']}] · 20일 {qty(cb['s20'])}")
+    st.info(A.flow_summary(cb, R["r20"]))
+else:
+    st.write("데이터에 외국인·기관 수급이 없어 가격·거래량 지표만 사용했습니다.")
+
+# ---------------- 가격 차트 ----------------
+st.subheader("가격 · SuperTrend · 매물대")
+N = min(100, len(d))
+dd_ = d.iloc[-N:]
+ind = R["ind"]
+st_line, st_dir = ind["st"]["line"].iloc[-N:], ind["st"]["dir"].iloc[-N:]
+fig = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.8, 0.2], horizontal_spacing=0.01)
+fig.add_trace(go.Candlestick(x=dd_.index, open=dd_["open"], high=dd_["high"], low=dd_["low"], close=dd_["close"],
+                             increasing_line_color=UP, increasing_fillcolor=UP,
+                             decreasing_line_color=DOWN, decreasing_fillcolor=DOWN, showlegend=False, name="가격"), 1, 1)
+fig.add_trace(go.Scatter(x=dd_.index, y=st_line.where(st_dir == 1), mode="lines", line=dict(color=UP, width=1.6),
+                         name="SuperTrend 상승", connectgaps=False), 1, 1)
+fig.add_trace(go.Scatter(x=dd_.index, y=st_line.where(st_dir == -1), mode="lines", line=dict(color=DOWN, width=1.6),
+                         name="SuperTrend 하락", connectgaps=False), 1, 1)
+fig.add_trace(go.Scatter(x=dd_.index, y=ind["dc"]["hi"].iloc[-N:], mode="lines", line=dict(color="#888", width=1, dash="dash"), name="55일 고가"), 1, 1)
+fig.add_trace(go.Scatter(x=dd_.index, y=ind["dc"]["lo"].iloc[-N:], mode="lines", line=dict(color="#888", width=1, dash="dot"), name="20일 저가"), 1, 1)
+P = R["prof"]
+mids = P["lo"] + (np.arange(len(P["vol"])) + 0.5) * P["step"]
+colors = ["#e0a100" if i == P["poc"] else "#6f7f95" if P["va"][0] <= i <= P["va"][1] else "#9aa7b8" for i in range(len(P["vol"]))]
+fig.add_trace(go.Bar(x=P["vol"], y=mids, orientation="h", marker_color=colors, opacity=0.75, showlegend=False,
+                     hoverinfo="skip", width=P["step"] * 0.95), 1, 2)
+fig.add_hline(y=cp, line=dict(color="#888", width=1, dash="dot"), annotation_text=f0(cp), annotation_position="right")
+fig.update_xaxes(rangeslider_visible=False, row=1, col=1)
+fig.update_xaxes(showticklabels=False, row=1, col=2)
+lo_y = min(dd_["low"].min(), P["lo"])
+hi_y = max(dd_["high"].max(), P["hi"])
+fig.update_yaxes(range=[lo_y * 0.98, hi_y * 1.02], side="right", tickformat=",")
+fig.update_layout(height=470, margin=dict(l=6, r=6, t=10, b=6), legend=dict(orientation="h", y=-0.08), dragmode="pan")
+show(fig)
+
+# ---------------- 누적 순매수 ----------------
+if R["comb"]:
+    st.subheader("누적 순매수와 주가")
+    M = min(90, len(d))
+    x = d.iloc[-M:]
+    f2 = make_subplots(specs=[[{"secondary_y": True}]])
+    if "foreign" in x:
+        f2.add_trace(go.Scatter(x=x.index, y=x["foreign"].fillna(0).cumsum(), name="외국인 누적", line=dict(color=UP, width=1.6)))
+    if "inst" in x:
+        f2.add_trace(go.Scatter(x=x.index, y=x["inst"].fillna(0).cumsum(), name="기관 누적", line=dict(color=DOWN, width=1.6)))
+    f2.add_trace(go.Scatter(x=x.index, y=x["close"], name="주가", line=dict(color=NEU, width=1, dash="dash")), secondary_y=True)
+    f2.update_layout(height=300, margin=dict(l=6, r=6, t=10, b=6), legend=dict(orientation="h", y=-0.15), dragmode="pan")
+    f2.update_yaxes(tickformat=",", secondary_y=False)
+    f2.update_yaxes(tickformat=",", secondary_y=True, showgrid=False)
+    show(f2)
+    st.caption("누적선이 오르는데 주가가 제자리면 매집, 누적선이 꺾이는데 주가만 오르면 괴리입니다.")
+
+# ---------------- 매물대 ----------------
+st.subheader(f"매물대 (최근 {min(120, len(d))}일 거래량 분포)")
+if Z["up"]:
+    for k in reversed(Z["up"]):
+        st.markdown(f":blue[위 매물대] {f0(k['lo'])} ~ {f0(k['hi'])} · 거래량 비중 {k['share'] * 100:.0f}%")
+else:
+    st.write("현재가 위에 큰 매물대가 없습니다. 신고가권입니다.")
+st.markdown(f"**현재가 {f0(cp)}**" + (" (매물대 안)" if Z["inside"] else ""))
+if Z["dn"]:
+    for k in Z["dn"]:
+        st.markdown(f":red[아래 매물대] {f0(k['lo'])} ~ {f0(k['hi'])} · 거래량 비중 {k['share'] * 100:.0f}%")
+else:
+    st.write("현재가 아래에 큰 매물대가 없습니다.")
+st.caption(f"최다 거래 가격대(POC) {f0(P['poc_range'][0])} ~ {f0(P['poc_range'][1])}, 거래량 70% 집중 구간 "
+           f"{f0(P['va_range'][0])} ~ {f0(P['va_range'][1])}. 위 매물대는 저항, 아래 매물대는 지지로 봅니다.")
+
+# ---------------- 지표 ----------------
+st.subheader("지표별 상태")
+
+
+def card(title, value, sg, text):
+    with st.container(border=True):
+        a, b = st.columns([3, 2])
+        a.markdown(f"**{title}**")
+        b.markdown(f":{tone(sg)}[{arrow(sg)} {'강세' if sg > 0 else '약세' if sg < 0 else '중립'}]")
+        st.markdown(f"#### {value}")
+        st.caption(text)
+
+
+ob_txt = ("주가는 제자리인데 OBV가 올라 매집 가능성이 있습니다." if R["obv_chg"] > .1 and R["r20"] < .02 else
+          "주가는 버티는데 OBV가 내려 분산 가능성이 있습니다." if R["obv_chg"] < -.1 and R["r20"] > -.02 else
+          "OBV가 20일 평균 위에 있어 거래량 흐름이 우호적입니다." if R["ob_s"] > 0 else "OBV가 20일 평균 아래에 있어 거래량 흐름이 약합니다.")
+rv, ax = R["rvol"], R["adx"]
+card("CMF (20)", f"{R['cmf']:+.2f}", R["cm_s"], "자금 유입 우위, 매집 쪽입니다." if R["cm_s"] > 0 else "자금 유출 우위, 이탈 쪽입니다." if R["cm_s"] < 0 else "0 근처로 방향이 약합니다.")
+card("OBV", f"{R['obv_chg'] * 100:+.0f}% /20일", R["ob_s"], ob_txt)
+card("RVOL (20)", f"{rv:.2f}배", R["rv_s"], ("평소의 2배 이상 거래량이 실린 " + ("상승입니다." if R["chg"] > 0 else "하락입니다.")) if rv >= 2 else "평소보다 거래가 늘고 있습니다." if rv >= 1.3 else "평소 수준의 거래량입니다.")
+card("QQE (14,5)", f"RSI평활 {R['rsi_ma']:.1f}", R["qq"], "모멘텀이 추세선 위에 있습니다." if R["qq"] > 0 else "모멘텀이 추세선 아래에 있습니다.")
+card("ADX / DI (14)", f"ADX {ax:.1f}", R["dd"] * (1 if ax >= 20 else 0.5),
+     f"+DI {R['pdi']:.1f} / -DI {R['mdi']:.1f}. " + ("추세가 강합니다." if ax >= 25 else "추세가 형성 중입니다." if ax >= 20 else "추세가 약해 횡보에 가깝습니다."))
+card("SuperTrend (10,3)", f0(R["st_line"]), R["st_dir"],
+     f"상승 추세 유지 중이며 {f0(R['st_line'])} 아래로 마감하면 전환됩니다." if R["st_dir"] > 0 else f"하락 추세이며 {f0(R['st_line'])} 위로 마감하면 전환됩니다.")
+card("55일 최고가", f0(R["hi55"]), 1 if cp > R["hi55"] else 0, "55일 고가를 돌파했습니다." if cp > R["hi55"] else f"현재가 대비 {(R['hi55'] / cp - 1) * 100:+.1f}% 위에 있습니다.")
+card("20일 최저가", f0(R["lo20"]), -1 if cp < R["lo20"] else 0, "20일 저가를 이탈했습니다." if cp < R["lo20"] else f"현재가 대비 {(R['lo20'] / cp - 1) * 100:+.1f}% 아래에 있습니다.")
+
+# ---------------- 시나리오 ----------------
+st.subheader("향후 시나리오 (조건부)")
+for title, text in A.scenarios(R):
+    c = {"상승 시나리오": "red", "하락 시나리오": "blue"}.get(title, "gray")
+    st.markdown(f":{c}[**{title}**]  \n{text}")
+
+st.caption("이 도구의 점수와 시나리오는 과거 데이터로 계산한 참고 자료이며 미래 주가를 보장하지 않습니다. 투자 판단과 책임은 본인에게 있습니다.")

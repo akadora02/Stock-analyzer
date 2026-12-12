@@ -1,0 +1,354 @@
+"""지표 계산과 수급·매물대 판정 (pandas/numpy만 사용)."""
+from __future__ import annotations
+import numpy as np
+import pandas as pd
+
+
+# ---------- 기본 도구 ----------
+def ema(s: pd.Series, n: int) -> pd.Series:
+    return s.ewm(span=n, adjust=False, min_periods=1).mean()
+
+
+def rma(s: pd.Series, n: int) -> pd.Series:
+    """Wilder 평활."""
+    return s.ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
+
+
+def rsi(c: pd.Series, n: int = 14) -> pd.Series:
+    d = c.diff()
+    g, l = d.clip(lower=0), (-d).clip(lower=0)
+    ag, al = rma(g, n), rma(l, n)
+    out = 100 - 100 / (1 + ag / al.replace(0, np.nan))
+    return out.where(al != 0, 100.0)
+
+
+def true_range(df: pd.DataFrame) -> pd.Series:
+    pc = df["close"].shift(1)
+    return pd.concat([df["high"] - df["low"], (df["high"] - pc).abs(), (df["low"] - pc).abs()], axis=1).max(axis=1)
+
+
+# ---------- 지표 ----------
+def cmf(df: pd.DataFrame, n: int = 20) -> pd.Series:
+    rng = (df["high"] - df["low"]).replace(0, np.nan)
+    mfv = ((df["close"] - df["low"]) - (df["high"] - df["close"])) / rng * df["volume"]
+    return mfv.fillna(0).rolling(n).sum() / df["volume"].rolling(n).sum()
+
+
+def obv(df: pd.DataFrame) -> pd.Series:
+    return (np.sign(df["close"].diff()).fillna(0) * df["volume"]).cumsum()
+
+
+def rvol(df: pd.DataFrame, n: int = 20) -> pd.Series:
+    return df["volume"] / df["volume"].shift(1).rolling(n).mean()
+
+
+def qqe(c: pd.Series, rsi_n: int = 14, sf: int = 5, factor: float = 4.236):
+    rm = ema(rsi(c, rsi_n), sf)
+    wl = 2 * rsi_n - 1
+    dar = ema(ema(rm.diff().abs(), wl), wl) * factor
+    n = len(c)
+    line = np.full(n, np.nan)
+    trend = np.zeros(n, dtype=int)
+    lb = sb = np.nan
+    t = 1
+    r, d = rm.to_numpy(), dar.to_numpy()
+    for i in range(1, n):
+        if np.isnan(d[i]) or np.isnan(r[i]) or np.isnan(r[i - 1]):
+            continue
+        pl, ps, pr = lb, sb, r[i - 1]
+        nl, ns = r[i] - d[i], r[i] + d[i]
+        lb = max(pl, nl) if (pr > pl and r[i] > pl) else nl  # NaN 비교는 False
+        sb = min(ps, ns) if (pr < ps and r[i] < ps) else ns
+        if r[i] > ps:
+            t = 1
+        elif r[i] < pl:
+            t = -1
+        trend[i] = t
+        line[i] = lb if t == 1 else sb
+    return pd.DataFrame({"rsi_ma": rm, "line": line, "trend": trend}, index=c.index)
+
+
+def adx(df: pd.DataFrame, n: int = 14) -> pd.DataFrame:
+    up = df["high"].diff()
+    dn = -df["low"].diff()
+    pdm = pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df.index)
+    mdm = pd.Series(np.where((dn > up) & (dn > 0), dn, 0.0), index=df.index)
+    tr = true_range(df)
+    tr.iloc[0] = np.nan
+    atr = rma(tr, n)
+    pdi = 100 * rma(pdm, n) / atr
+    mdi = 100 * rma(mdm, n) / atr
+    dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)
+    return pd.DataFrame({"pdi": pdi, "mdi": mdi, "adx": rma(dx.dropna(), n).reindex(df.index)})
+
+
+def supertrend(df: pd.DataFrame, n: int = 10, mult: float = 3.0) -> pd.DataFrame:
+    atr = rma(true_range(df), n).to_numpy()
+    h, l, c = df["high"].to_numpy(), df["low"].to_numpy(), df["close"].to_numpy()
+    size = len(df)
+    line = np.full(size, np.nan)
+    direction = np.zeros(size, dtype=int)
+    fu = fl = np.nan
+    t = 1
+    started = False
+    for i in range(size):
+        if np.isnan(atr[i]):
+            continue
+        hl = (h[i] + l[i]) / 2
+        ub, lb = hl + mult * atr[i], hl - mult * atr[i]
+        if not started:
+            fu, fl, t, started = ub, lb, (1 if c[i] > hl else -1), True
+        else:
+            fu = ub if (ub < fu or c[i - 1] > fu) else fu
+            fl = lb if (lb > fl or c[i - 1] < fl) else fl
+            if t == 1 and c[i] < fl:
+                t = -1
+            elif t == -1 and c[i] > fu:
+                t = 1
+        direction[i] = t
+        line[i] = fl if t == 1 else fu
+    return pd.DataFrame({"line": line, "dir": direction}, index=df.index)
+
+
+def donchian(df: pd.DataFrame, hi_n: int = 55, lo_n: int = 20) -> pd.DataFrame:
+    return pd.DataFrame({
+        "hi": df["high"].shift(1).rolling(hi_n).max(),
+        "lo": df["low"].shift(1).rolling(lo_n).min(),
+    })
+
+
+# ---------- 매물대 ----------
+def volume_profile(df: pd.DataFrame, lookback: int = 120, bins: int = 30) -> dict:
+    d = df.iloc[-lookback:]
+    lo, hi = d["low"].min(), d["high"].max()
+    step = (hi - lo) / bins
+    vol = np.zeros(bins)
+    for lw, hg, v in zip(d["low"], d["high"], d["volume"]):
+        b0 = max(0, int((lw - lo) // step))
+        b1 = min(bins - 1, int((hg - lo) // step))
+        vol[b0:b1 + 1] += v / (b1 - b0 + 1)
+    tot = vol.sum()
+    poc = int(vol.argmax())
+    a = b = poc
+    acc = vol[poc]
+    while acc < tot * 0.7 and (a > 0 or b < bins - 1):
+        dn = vol[a - 1] if a > 0 else -1
+        upv = vol[b + 1] if b < bins - 1 else -1
+        if upv >= dn:
+            b += 1
+            acc += vol[b]
+        else:
+            a -= 1
+            acc += vol[a]
+    thr = vol.mean() * 1.3
+    clusters, start = [], None
+    for i in range(bins + 1):
+        on = i < bins and vol[i] >= thr
+        if on and start is None:
+            start = i
+        if not on and start is not None:
+            clusters.append({"lo": lo + start * step, "hi": lo + i * step, "share": vol[start:i].sum() / tot})
+            start = None
+    return {"lo": lo, "hi": hi, "step": step, "vol": vol, "poc": poc, "va": (a, b), "clusters": clusters,
+            "poc_range": (lo + poc * step, lo + (poc + 1) * step),
+            "va_range": (lo + a * step, lo + (b + 1) * step)}
+
+
+# ---------- 수급 판정 ----------
+def classify_flow(s5: float, s20: float, v5: float, v20: float, thr: float = 0.005):
+    a = s20 / v20 if v20 else 0
+    b = s5 / v5 if v5 else 0
+    p20, n20, p5, n5 = a > thr, a < -thr, b > thr, b < -thr
+    if p20 and p5:
+        return 1, "매집 중"
+    if n20 and n5:
+        return -1, "이탈 중"
+    if p20:
+        return 0, "매수 둔화"
+    if n20:
+        return 0, "매도 둔화"
+    if p5:
+        return 0, "순매수 전환"
+    if n5:
+        return 0, "순매도 전환"
+    return 0, "중립"
+
+
+def flow_stats(df: pd.DataFrame, col: str, name: str) -> dict:
+    s = df[col].fillna(0)
+    s5, s20, s60 = s.iloc[-5:].sum(), s.iloc[-20:].sum(), s.iloc[-60:].sum()
+    v5, v20 = df["volume"].iloc[-5:].sum(), df["volume"].iloc[-20:].sum()
+    sig, label = classify_flow(s5, s20, v5, v20)
+    return {"name": name, "s5": s5, "s20": s20, "s60": s60, "sig": sig, "label": label, "ratio20": s20 / v20 if v20 else 0}
+
+
+def flow_summary(comb: dict, r20: float) -> str:
+    a = comb["label"]
+    if a == "매집 중":
+        t = ("매집 중이며 주가는 아직 크게 오르지 않았습니다. 수급이 주가보다 먼저 움직이는 구간일 수 있습니다."
+             if r20 < 0.05 else "매집 중이고 주가도 함께 오르는 동행 상승입니다.")
+    elif a == "이탈 중":
+        t = ("물량을 걷어내는 중이며 주가도 하락으로 반영되고 있습니다."
+             if r20 <= -0.05 else "물량을 걷어내는 중인데 주가는 버티고 있습니다. 괴리가 길어지면 하락 압력이 될 수 있습니다.")
+    elif a == "매수 둔화":
+        t = "최근 20일은 순매수였지만 최근 5일은 힘이 빠졌습니다. 차익실현 여부를 확인하세요."
+    elif a == "매도 둔화":
+        t = "최근 20일은 순매도였지만 최근 5일은 매도세가 줄었습니다. 바닥 다지기인지 지켜볼 구간입니다."
+    elif a == "순매수 전환":
+        t = "20일 누적은 중립이지만 최근 5일 순매수가 붙기 시작했습니다."
+    elif a == "순매도 전환":
+        t = "20일 누적은 중립이지만 최근 5일 순매도가 나오고 있습니다."
+    else:
+        t = "뚜렷한 방향이 없습니다."
+    c0, c1 = comb.get("corr0"), comb.get("corr1")
+    if c0 is not None and not np.isnan(c0):
+        lvl = "높음" if abs(c0) >= 0.4 else "보통" if abs(c0) >= 0.2 else "낮음"
+        t += f" 최근 60일 기준 수급과 당일 등락률의 상관은 {c0:.2f}로 반영도 {lvl}"
+        t += f"이고, 다음날 등락률과의 상관은 {c1:.2f}입니다." if c1 is not None and not np.isnan(c1) else "입니다."
+    return t
+
+
+# ---------- 종합 ----------
+def analyze(df: pd.DataFrame) -> dict:
+    """df: 날짜 인덱스(오름차순), 열 open/high/low/close/volume, 선택 foreign/inst."""
+    if len(df) < 60:
+        raise ValueError(f"데이터가 {len(df)}일뿐입니다. 최소 60거래일이 필요합니다.")
+    df = df.copy()
+    c = df["close"]
+    ind = {
+        "cmf": cmf(df), "obv": obv(df), "rvol": rvol(df), "qqe": qqe(c),
+        "adx": adx(df), "st": supertrend(df), "dc": donchian(df),
+    }
+    ind["obv_ema"] = ema(ind["obv"], 20)
+    prof = volume_profile(df)
+    last = df.iloc[-1]
+    chg = c.iloc[-1] / c.iloc[-2] - 1
+    r20 = c.iloc[-1] / c.iloc[-21] - 1
+    vol20 = df["volume"].iloc[-20:].sum()
+    obv_chg = (ind["obv"].iloc[-1] - ind["obv"].iloc[-21]) / vol20
+
+    has_f = "foreign" in df and df["foreign"].notna().mean() > 0.5
+    has_i = "inst" in df and df["inst"].notna().mean() > 0.5
+    flows = {}
+    if has_f:
+        flows["foreign"] = flow_stats(df, "foreign", "외국인")
+    if has_i:
+        flows["inst"] = flow_stats(df, "inst", "기관")
+    comb = None
+    if flows:
+        both = sum(df[k].fillna(0) for k in ("foreign", "inst") if k in df)
+        tmp = df.assign(both=both)
+        comb = flow_stats(tmp, "both", "외국인+기관")
+        ret = c.pct_change()
+        x, y = both.iloc[-60:], ret.iloc[-60:]
+        comb["corr0"] = float(x.corr(y))
+        comb["corr1"] = float(both.iloc[-60:-1].corr(ret.shift(-1).iloc[-60:-1]))
+
+    L = -1
+    st_dir = int(ind["st"]["dir"].iloc[L])
+    qq = int(ind["qqe"]["trend"].iloc[L])
+    pdi, mdi, ax = ind["adx"]["pdi"].iloc[L], ind["adx"]["mdi"].iloc[L], ind["adx"]["adx"].iloc[L]
+    dd = int(np.sign(pdi - mdi))
+    hi55, lo20 = ind["dc"]["hi"].iloc[L], ind["dc"]["lo"].iloc[L]
+    dc = 1 if last["close"] > hi55 else -1 if last["close"] < lo20 else 0
+    cm = ind["cmf"].iloc[L]
+    cm_s = 1 if cm > 0.05 else -1 if cm < -0.05 else 0
+    ob_s = 1 if ind["obv"].iloc[L] > ind["obv_ema"].iloc[L] else -1
+    rv = ind["rvol"].iloc[L]
+    rv_s = (1 if chg > 0 else -1 if chg < 0 else 0) if rv >= 2 else 0
+
+    sig = {
+        "수급": (2.0, comb["sig"] if comb else 0, comb is not None),
+        "SuperTrend": (1.5, st_dir, True),
+        "ADX/DI": (1.0, dd * (1 if ax >= 20 else 0.5), True),
+        "QQE": (1.0, qq, True),
+        "55일·20일": (1.0, dc, True),
+        "거래량(CMF·OBV·RVOL)": (1.5, (cm_s + ob_s + rv_s) / 3, True),
+    }
+    used = {k: v for k, v in sig.items() if v[2]}
+    score = round(sum(w * s for w, s, _ in used.values()) / sum(w for w, _, _ in used.values()) * 100)
+    if score >= 55:
+        verdict = ("강한 상승 추세", 1)
+    elif score >= 20:
+        verdict = ("상승 우위", 1)
+    elif score > -20:
+        verdict = ("중립 · 횡보", 0)
+    elif score > -55:
+        verdict = ("하락 우위", -1)
+    else:
+        verdict = ("강한 하락 · 이탈", -1)
+
+    return {"df": df, "ind": ind, "prof": prof, "flows": flows, "comb": comb, "sig": used, "score": score,
+            "verdict": verdict, "chg": chg, "r20": r20, "obv_chg": obv_chg, "cm_s": cm_s, "ob_s": ob_s,
+            "rv_s": rv_s, "st_dir": st_dir, "qq": qq, "dd": dd, "dc": dc, "last": last,
+            "hi55": hi55, "lo20": lo20, "st_line": ind["st"]["line"].iloc[L], "adx": ax, "pdi": pdi, "mdi": mdi,
+            "cmf": cm, "rvol": rv, "rsi_ma": ind["qqe"]["rsi_ma"].iloc[L]}
+
+
+def zones(res: dict) -> dict:
+    cp = res["last"]["close"]
+    cl = res["prof"]["clusters"]
+    up = sorted([k for k in cl if k["lo"] >= cp], key=lambda k: k["lo"])[:3]
+    dn = sorted([k for k in cl if k["hi"] <= cp], key=lambda k: -k["hi"])[:3]
+    inside = next((k for k in cl if k["lo"] < cp < k["hi"]), None)
+    return {"up": up, "dn": dn, "inside": inside}
+
+
+def scenarios(res: dict) -> list[tuple[str, str]]:
+    cp = res["last"]["close"]
+    z = zones(res)
+    hi, lo, stl, d = res["hi55"], res["lo20"], res["st_line"], res["st_dir"]
+    f = lambda x: f"{x:,.0f}"
+    out = []
+    t = (f"종가가 55일 고가 {f(hi)}을 넘으면 상승 추세 확장 신호입니다." if hi > cp
+         else f"이미 55일 고가 {f(hi)} 위입니다. 이 가격을 지키는지가 핵심입니다.")
+    if z["up"]:
+        k = z["up"][0]
+        t += f" 위쪽 매물대 {f(k['lo'])} ~ {f(k['hi'])}에서 매도 물량이 나올 수 있어, 거래량(RVOL 1.5배 이상)과 함께 넘는지 확인하세요."
+    else:
+        t += " 위쪽 매물대가 거의 없어 저항이 약한 구간입니다."
+    if res["comb"] and res["comb"]["sig"] > 0:
+        t += " 외국인·기관 수급이 받쳐주고 있어 신뢰도를 높여 줍니다."
+    out.append(("상승 시나리오", t))
+
+    t = (f"SuperTrend {f(stl)} 위에서는 추세 유지로 봅니다." if d > 0
+         else f"SuperTrend {f(stl)} 아래에서는 반등해도 저항이 있는 구간입니다.")
+    if z["dn"]:
+        k = z["dn"][0]
+        t += f" 아래쪽 지지 매물대 {f(k['lo'])} ~ {f(k['hi'])}에서 눌림이 멈추는지 보세요."
+    pr = res["prof"]["poc_range"]
+    t += f" 최다 거래 가격대 {f(pr[0])} ~ {f(pr[1])} 부근은 되돌림 때 자주 반응하는 가격입니다."
+    out.append(("유지·조정 시나리오", t))
+
+    t = (f"종가가 SuperTrend {f(stl)} 아래로 내려가면 추세 전환 경고이고, 20일 저가 {f(lo)}까지 깨면 추세가 훼손된 것으로 봅니다."
+         if d > 0 else f"종가가 20일 저가 {f(lo)}를 이탈하면 하락이 가속될 수 있습니다.")
+    if len(z["dn"]) > 1:
+        k = z["dn"][1]
+        t += f" 다음 지지 매물대는 {f(k['lo'])} ~ {f(k['hi'])}입니다."
+    elif not z["dn"]:
+        t += " 아래쪽에 두터운 지지 매물대가 적어 하락 시 속도가 빠를 수 있습니다."
+    if res["comb"] and res["comb"]["sig"] < 0:
+        t += " 외국인·기관 순매도가 이어지고 있어 주의가 필요합니다."
+    out.append(("하락 시나리오", t))
+    return out
+
+
+def sample_data(n: int = 240) -> pd.DataFrame:
+    rng = np.random.default_rng(20261212)
+    dates = pd.bdate_range(end="2026-12-11", periods=n)
+    p, rows = 48000.0, []
+    for i in range(n):
+        ph = 0 if i < 90 else 1 if i < 190 else 2
+        drift = [0.0022, 0.0001, 0.0042][ph]
+        noise = [0.026, 0.016, 0.024][ph]
+        ret = drift + (rng.random() - 0.5) * noise
+        o = p * (1 + (rng.random() - 0.5) * 0.008)
+        c = p * (1 + ret)
+        h = max(o, c) * (1 + rng.random() * 0.011)
+        l = min(o, c) * (1 - rng.random() * 0.011)
+        v = 1.1e6 * (0.6 + rng.random() * 0.9) * (1 + abs(ret) * 28) * (1.25 if ph == 2 else 1)
+        fb, ib = [0.03, 0.07, 0.09][ph], [0.01, 0.05, 0.04][ph]
+        rows.append((round(o / 50) * 50, round(h / 50) * 50, round(l / 50) * 50, round(c / 50) * 50, round(v),
+                     round(v * (fb + (rng.random() - 0.5) * 0.16)), round(v * (ib + (rng.random() - 0.5) * 0.14))))
+        p = c
+    return pd.DataFrame(rows, index=dates, columns=["open", "high", "low", "close", "volume", "foreign", "inst"])
