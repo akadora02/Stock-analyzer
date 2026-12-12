@@ -7,7 +7,7 @@ from plotly.subplots import make_subplots
 import analysis as A
 import data as D
 
-st.set_page_config(page_title="수급 매물대 분석기", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V2", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -42,10 +42,10 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("수급 매물대 분석기")
+st.title("Stock Analyzer V2")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 
-tab_auto, tab_csv, tab_demo = st.tabs(["자동 수집", "CSV 업로드", "예시"])
+tab_auto, tab_csv, tab_demo, tab_batch = st.tabs(["자동 수집", "CSV 업로드", "예시", "일괄 분석"])
 df, name, source = None, "", ""
 
 with tab_auto:
@@ -84,6 +84,25 @@ with tab_demo:
     if st.button("예시 데이터 보기"):
         df, name, source = A.sample_data(), "예시 종목", "예시 데이터"
 
+with tab_batch:
+    raw = st.text_area("종목코드 (한 줄에 코드 하나, 선택적으로 검색식 A~E를 공백 뒤에 입력)", key="batch")
+    if st.button("일괄 분석 실행"):
+        import re
+        rows=[]
+        codes={}
+        for line in raw.splitlines():
+            parts=line.split()
+            if parts and re.fullmatch(r"\d{6}",parts[0]):
+                codes.setdefault(parts[0],set()).update(x for x in parts[1:] if x in "ABCDE" and len(x)==1)
+        for code, tags in list(codes.items())[:20]:
+            try:
+                dd, src=load(code,300); v=A.reversal(dd)
+                rows.append({"코드":code,"검색식": ",".join(sorted(tags)),"중복":len(tags),"등급":v['grade'],"전환점수":v['score'],"기준일":str(dd.index[-1].date())})
+            except Exception as e: st.warning(f"{code}: {e}")
+        if rows:
+            t=pd.DataFrame(rows); t['순서']=t['등급'].map({'A+':0,'A':1,'B':2,'C':3,'D':4,'과열':5})
+            st.dataframe(t.sort_values(['순서','중복','전환점수'],ascending=[True,False,False]).drop(columns='순서'),hide_index=True)
+        st.caption("최대 20종목. ETF 여부는 자동 확인하지 않습니다.")
 if df is None:
     st.stop()
 
@@ -97,6 +116,16 @@ d = R["df"]
 last = R["last"]
 cp = last["close"]
 Z = A.zones(R)
+V = A.reversal(df)
+st.subheader("상승 초기 감지")
+a,b=st.columns(2)
+a.metric("전환 단계",V['grade']); b.metric("전환 체크 점수",V['score'])
+st.caption("임시 규칙 기반 점수이며 상승 확률이 아닙니다. 장중 데이터는 잠정 신호입니다.")
+for k,v in V['checks'].items(): st.write(("✓ " if v else "— ")+k)
+st.write(f"10일 돌파 관찰: {V['trigger']:,.0f}원 / 20일 저가 이탈 경고: {V['invalid']:,.0f}원")
+w=A.weekly(df)
+st.write("주봉: "+(w['grade'] if w else "60개 완료 주봉 부족"))
+st.caption("14/34 기간 표준 SuperTrend 사용. TradingView Dual RMA 원본과 동일하지 않습니다.")
 
 # ---------------- 요약 ----------------
 st.divider()
@@ -118,15 +147,16 @@ st.caption(" · ".join(f"{k} {w * s:+.1f}/{w}" for k, (w, s, _) in R["sig"].item
 
 # ---------------- 수급 ----------------
 st.subheader("외국인·기관 수급")
-if R["comb"]:
+if R["flows"]:
     cols = st.columns(len(R["flows"]))
     for col, f in zip(cols, R["flows"].values()):
         with col:
             st.markdown(f"**{f['name']}**  :{tone(f['sig'])}[{arrow(f['sig'])} {f['label']}]")
             st.markdown(f"5일 {qty(f['s5'])}  \n20일 {qty(f['s20'])}  \n60일 {qty(f['s60'])}  \n20일 거래량 대비 {f['ratio20'] * 100:+.1f}%")
     cb = R["comb"]
-    st.markdown(f"**외국인+기관**  :{tone(cb['sig'])}[{arrow(cb['sig'])} {cb['label']}] · 20일 {qty(cb['s20'])}")
-    st.info(A.flow_summary(cb, R["r20"]))
+    if cb:
+        st.markdown(f"**외국인+기관**  :{tone(cb['sig'])}[{arrow(cb['sig'])} {cb['label']}] · 20일 {qty(cb['s20'])}")
+        st.info(A.flow_summary(cb, R["r20"]))
 else:
     st.write("데이터에 외국인·기관 수급이 없어 가격·거래량 지표만 사용했습니다.")
 
@@ -178,12 +208,12 @@ if R["comb"]:
     st.caption("누적선이 오르는데 주가가 제자리면 매집, 누적선이 꺾이는데 주가만 오르면 괴리입니다.")
 
 # ---------------- 매물대 ----------------
-st.subheader(f"매물대 (최근 {min(120, len(d))}일 거래량 분포)")
+st.subheader(f"매물대 (최근 {min(120, len(d))}일 거래량 추정 분포)")
 if Z["up"]:
     for k in reversed(Z["up"]):
         st.markdown(f":blue[위 매물대] {f0(k['lo'])} ~ {f0(k['hi'])} · 거래량 비중 {k['share'] * 100:.0f}%")
 else:
-    st.write("현재가 위에 큰 매물대가 없습니다. 신고가권입니다.")
+    st.write("분석 구간 내 현재가 위에 큰 매물대가 검출되지 않았습니다.")
 st.markdown(f"**현재가 {f0(cp)}**" + (" (매물대 안)" if Z["inside"] else ""))
 if Z["dn"]:
     for k in Z["dn"]:

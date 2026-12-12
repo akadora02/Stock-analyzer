@@ -11,7 +11,13 @@ def ema(s: pd.Series, n: int) -> pd.Series:
 
 def rma(s: pd.Series, n: int) -> pd.Series:
     """Wilder 평활."""
-    return s.ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
+    v = s.dropna()
+    out = pd.Series(np.nan, index=s.index)
+    if len(v) >= n:
+        seed = v.iloc[n-1:].copy()
+        seed.iloc[0] = v.iloc[:n].mean()
+        out.loc[seed.index] = seed.ewm(alpha=1/n, adjust=False).mean()
+    return out
 
 
 def rsi(c: pd.Series, n: int = 14) -> pd.Series:
@@ -19,7 +25,7 @@ def rsi(c: pd.Series, n: int = 14) -> pd.Series:
     g, l = d.clip(lower=0), (-d).clip(lower=0)
     ag, al = rma(g, n), rma(l, n)
     out = 100 - 100 / (1 + ag / al.replace(0, np.nan))
-    return out.where(al != 0, 100.0)
+    return out.where(al != 0, 100.0).where(~((ag == 0) & (al == 0)), 50.0)
 
 
 def true_range(df: pd.DataFrame) -> pd.Series:
@@ -121,13 +127,17 @@ def donchian(df: pd.DataFrame, hi_n: int = 55, lo_n: int = 20) -> pd.DataFrame:
 def volume_profile(df: pd.DataFrame, lookback: int = 120, bins: int = 30) -> dict:
     d = df.iloc[-lookback:]
     lo, hi = d["low"].min(), d["high"].max()
+    if hi == lo:
+        hi = lo + max(1, lo * .001)
     step = (hi - lo) / bins
     vol = np.zeros(bins)
     for lw, hg, v in zip(d["low"], d["high"], d["volume"]):
-        b0 = max(0, int((lw - lo) // step))
+        b0 = min(bins - 1, max(0, int((lw - lo) // step)))
         b1 = min(bins - 1, int((hg - lo) // step))
         vol[b0:b1 + 1] += v / (b1 - b0 + 1)
     tot = vol.sum()
+    if tot <= 0:
+        raise ValueError("거래량이 없습니다.")
     poc = int(vol.argmax())
     a = b = poc
     acc = vol[poc]
@@ -227,16 +237,16 @@ def analyze(df: pd.DataFrame) -> dict:
     vol20 = df["volume"].iloc[-20:].sum()
     obv_chg = (ind["obv"].iloc[-1] - ind["obv"].iloc[-21]) / vol20
 
-    has_f = "foreign" in df and df["foreign"].notna().mean() > 0.5
-    has_i = "inst" in df and df["inst"].notna().mean() > 0.5
+    has_f = "foreign" in df and df["foreign"].tail(60).notna().all()
+    has_i = "inst" in df and df["inst"].tail(60).notna().all()
     flows = {}
     if has_f:
         flows["foreign"] = flow_stats(df, "foreign", "외국인")
     if has_i:
         flows["inst"] = flow_stats(df, "inst", "기관")
     comb = None
-    if flows:
-        both = sum(df[k].fillna(0) for k in ("foreign", "inst") if k in df)
+    if len(flows) == 2:
+        both = df["foreign"] + df["inst"]
         tmp = df.assign(both=both)
         comb = flow_stats(tmp, "both", "외국인+기관")
         ret = c.pct_change()
@@ -248,7 +258,7 @@ def analyze(df: pd.DataFrame) -> dict:
     st_dir = int(ind["st"]["dir"].iloc[L])
     qq = int(ind["qqe"]["trend"].iloc[L])
     pdi, mdi, ax = ind["adx"]["pdi"].iloc[L], ind["adx"]["mdi"].iloc[L], ind["adx"]["adx"].iloc[L]
-    dd = int(np.sign(pdi - mdi))
+    dd = int(np.sign(pdi - mdi)) if np.isfinite(pdi - mdi) else 0
     hi55, lo20 = ind["dc"]["hi"].iloc[L], ind["dc"]["lo"].iloc[L]
     dc = 1 if last["close"] > hi55 else -1 if last["close"] < lo20 else 0
     cm = ind["cmf"].iloc[L]
@@ -352,3 +362,30 @@ def sample_data(n: int = 240) -> pd.DataFrame:
                      round(v * (fb + (rng.random() - 0.5) * 0.16)), round(v * (ib + (rng.random() - 0.5) * 0.14))))
         p = c
     return pd.DataFrame(rows, index=dates, columns=["open", "high", "low", "close", "volume", "foreign", "inst"])
+
+
+def reversal(df):
+    """Provisional rules, not calibrated probabilities. Closed bars only."""
+    r = analyze(df)
+    i = r['ind']; c = df.close
+    ob = (i['obv'] - i['obv_ema']) / df.volume.rolling(20).sum().replace(0,np.nan)
+    q = i['qqe'].rsi_ma; cm = i['cmf']; di = i['adx'].pdi-i['adx'].mdi
+    fast = supertrend(df,14,2); slow = supertrend(df,34,2)
+    checks = {'CMF 5일 개선': cm.iloc[-1]>cm.iloc[-6], 'OBV OSC 5일 개선': ob.iloc[-1]>ob.iloc[-6], 'QQE 3일 개선': q.iloc[-1]>q.iloc[-4], 'DI 격차 개선': di.iloc[-1]>di.iloc[-6], '최근 저점 유지': df.low.tail(5).min()>=df.low.iloc[-10:-5].min(), '10일 평균 회복': c.iloc[-1]>c.rolling(10).mean().iloc[-1]}
+    score = round(100*sum(checks.values())/len(checks))
+    risk = c.iloc[-1]<r['lo20']; extended = c.iloc[-1]>c.rolling(20).mean().iloc[-1]*1.15
+    if risk: grade='D'
+    elif extended: grade='과열'
+    elif fast.dir.iloc[-1]==1 and slow.dir.iloc[-1]==1 and di.iloc[-1]>0 and q.iloc[-1]>50 and score>=67: grade='A'
+    elif all(checks[k] for k in ['CMF 5일 개선','OBV OSC 5일 개선','QQE 3일 개선','최근 저점 유지']) and score>=83: grade='A+'
+    elif score>=50: grade='B'
+    elif r['score']<=-55: grade='D'
+    else: grade='C'
+    return dict(grade=grade,score=score,checks=checks,fast=fast,slow=slow,ob=ob,invalid=r['lo20'],trigger=df.high.shift(1).rolling(10).max().iloc[-1])
+
+
+def weekly(df):
+    w=df.resample('W-FRI').agg({'open':'first','high':'max','low':'min','close':'last','volume':'sum'}).dropna()
+    if df.index[-1].weekday()!=4: w=w.iloc[:-1]
+    if len(w)<60: return None
+    return reversal(w)
