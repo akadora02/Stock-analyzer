@@ -115,56 +115,79 @@ def _naver_flows(code: str, pages: int) -> pd.DataFrame:
     return d.drop_duplicates("date").set_index("date").sort_index()
 
 
+def _mobile_prices(code, start, end):
+    r = requests.get("https://api.stock.naver.com/stock/" + code + "/price", params={"pageSize": 500, "page": 1}, headers=HEADERS, timeout=12)
+    r.raise_for_status()
+    rows = r.json()
+    if not isinstance(rows, list):
+        raise ValueError("예상과 다른 응답 형식")
+    d = pd.DataFrame(rows).rename(columns={"localTradedAt":"date", "openPrice":"open", "highPrice":"high", "lowPrice":"low", "closePrice":"close", "accumulatedTradingVolume":"volume", "accumulatedTradingValue":"amount"})
+    # API 거래대금 단위가 확인되지 않았으므로 사용하지 않음.
+    return d.drop(columns=["amount"], errors="ignore").set_index("date")
+
+
 def _collect(code, days):
-    errors = []
-    sources = {}
-    def attempt(label, fn):
+    errors, sources = [], {}
+    cols = ["open", "high", "low", "close", "volume"]
+    end = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d")
+    start = (pd.Timestamp.now(tz="Asia/Seoul") - pd.Timedelta(days=int(days*2)+30)).strftime("%Y%m%d")
+    def attempt(label, fn, required):
         try:
-            d = fn()
-            if d.empty:
-                raise ValueError("빈 데이터")
+            d = fn().copy()
+            if not set(required).issubset(d.columns):
+                raise ValueError(f"필수 열 누락: {set(required)-set(d.columns)}")
+            d.index = pd.to_datetime(d.index, errors="coerce")
+            if d.index.tz is not None: d.index = d.index.tz_localize(None)
+            d.index = d.index.normalize()
+            d = d.loc[~d.index.isna() & ~d.index.duplicated(keep="last")].sort_index()
+            for c in d.columns: d[c] = d[c].map(_num)
+            if required == cols:
+                d = d.dropna(subset=cols)
+                d = d[(d.close>0)&(d.open>0)&(d.low>0)&(d.high>=d.low)&(d.volume>=0)]
+            if d.empty: raise ValueError("유효 데이터 0일")
             return d
         except Exception as e:
             errors.append(f"{label}: {type(e).__name__}: {e}")
             return pd.DataFrame()
-    end = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d")
-    start = (pd.Timestamp.now(tz="Asia/Seoul") - pd.Timedelta(days=int(days*2)+30)).strftime("%Y%m%d")
     def krx_price():
         from pykrx import stock
         return stock.get_market_ohlcv_by_date(start,end,code,adjusted=False).rename(columns={"시가":"open","고가":"high","저가":"low","종가":"close","거래량":"volume","거래대금":"amount"})
     def krx_flow():
         from pykrx import stock
         return stock.get_market_trading_volume_by_date(start,end,code).rename(columns={"외국인합계":"foreign","기관합계":"inst"})[["foreign","inst"]]
-    n = attempt("네이버 시세", lambda: _naver_prices(code,int(np.ceil(days/10))+1))
-    k = attempt("KRX 시세", krx_price)
-    cols = ["open","high","low","close","volume"]
-    def clean(d):
-        if not set(cols).issubset(d.columns): return pd.DataFrame(columns=cols)
-        return d.dropna(subset=cols).loc[lambda x:(x.close>0)&(x.volume>=0)]
-    n,k=clean(n),clean(k)
-    # Prefer a single price source; do not splice adjusted and unadjusted bars.
-    use_k = len(k)>=60 and (len(n)<60 or (k.index.max()>=n.index.max() and len(k)>=min(days,len(n))))
-    base = k if use_k else n
-    if len(base)<60: raise RuntimeError("시세 60일 미만 / "+" / ".join(errors))
+    def fdr_price():
+        import FinanceDataReader as fdr
+        return fdr.DataReader(code, start, end).rename(columns=str.lower)
+    k = attempt("KRX 시세", krx_price, cols)
+    candidates = [("KRX(pykrx)", k)]
+    if len(k)<days or (pd.Timestamp(end)-k.index.max()).days>4:
+        candidates.append(("네이버 모바일", attempt("네이버 모바일 시세", lambda: _mobile_prices(code,start,end), cols)))
+        if not any(len(d)>=days for _,d in candidates):
+            candidates.append(("FinanceDataReader", attempt("FinanceDataReader 시세", fdr_price, cols)))
+    valid = [(n,d) for n,d in candidates if len(d)>=60]
+    if not valid:
+        raise RuntimeError("시세 60일 미만\n"+"\n".join(errors+[f"{n}: {len(d)}일" for n,d in candidates]))
+    name, base = max(valid,key=lambda nd:(nd[1].index.max(), min(len(nd[1]),days)))
     df=base[cols].tail(days).copy()
-    sources['price']='KRX(pykrx)' if use_k else '네이버 금융'
+    sources['price']=name
     if 'amount' in k:
-        # Match volume and close before attaching actual turnover.
         match=(k.close.reindex(df.index)==df.close)&(k.volume.reindex(df.index)==df.volume)
         df['amount']=k.amount.reindex(df.index).where(match & (k.amount.reindex(df.index)>=0))
     else: df['amount']=np.nan
-    nf=attempt('네이버 수급',lambda:_naver_flows(code,int(np.ceil(days/20))+1))
-    kf=pd.DataFrame()
-    if any(c not in nf or nf[c].reindex(df.index).isna().any() for c in ['foreign','inst']):
-        kf=attempt('KRX 수급',krx_flow)
+    kf=attempt('KRX 수급',krx_flow,['foreign','inst'])
+    nf=pd.DataFrame()
+    if any(c not in kf or kf[c].reindex(df.index).isna().any() for c in ['foreign','inst']):
+        nf=attempt('네이버 수급',lambda:_naver_flows(code,int(np.ceil(days/20))+1),['foreign','inst'])
     for c in ['foreign','inst']:
-        x=nf[c].reindex(df.index) if c in nf else pd.Series(np.nan,index=df.index)
-        y=kf[c].reindex(df.index) if c in kf else pd.Series(np.nan,index=df.index)
-        sources[c]=f"네이버 {x.notna().sum()}일 / KRX 보완 {(x.isna() & y.notna()).sum()}일"
+        x=kf[c].reindex(df.index) if c in kf else pd.Series(np.nan,index=df.index)
+        y=nf[c].reindex(df.index) if c in nf else pd.Series(np.nan,index=df.index)
+        sources[c]=f"KRX {x.notna().sum()}일 / 네이버 보완 {(x.isna() & y.notna()).sum()}일"
         df[c]=x.combine_first(y)
     sources['amount']='KRX 실제 거래대금 (원), 시세 일치 날짜만'
+    if len(df)<days: errors.append(f"요청 {days}일 중 {len(df)}일 확보")
+    if (pd.Timestamp(end)-df.index.max()).days>4: errors.append("최근 시세 누락 가능성: 기준일 확인 필요")
     df.attrs['diagnostics']={'sources':sources,'errors':errors,'requested':days}
-    return df,sources['price']
+    return df,name
 
 
 def fetch(code: str, days: int = 160):
@@ -189,7 +212,7 @@ def parse_csv(file) -> pd.DataFrame:
 
     m = {"date": find("date", "날짜", "일자"), "open": find("open", "시가"), "high": find("high", "고가"),
          "low": find("low", "저가"), "close": find("close", "종가"), "volume": find("volume", "거래량", "vol"),
-         "foreign": find("foreign", "외국인"), "inst": find("inst", "기관")}
+         "amount": find("amount", "거래대금"), "foreign": find("foreign", "외국인"), "inst": find("inst", "기관")}
     need = [k for k in ("date", "open", "high", "low", "close", "volume") if not m[k]]
     if need:
         raise ValueError("필수 열을 찾지 못했습니다: " + ", ".join(need))

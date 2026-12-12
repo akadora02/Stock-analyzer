@@ -7,7 +7,7 @@ from plotly.subplots import make_subplots
 import analysis as A
 import data as D
 
-st.set_page_config(page_title="Stock Analyzer V2.1", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V2.2", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -42,7 +42,7 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V2.1")
+st.title("Stock Analyzer V2.2")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 
 tab_auto, tab_csv, tab_demo, tab_batch = st.tabs(["자동 수집", "CSV 업로드", "예시", "일괄 분석"])
@@ -68,7 +68,7 @@ with tab_auto:
                         name = nm
                     except Exception as e:  # noqa: BLE001
                         st.error("데이터를 가져오지 못했습니다. 잠시 후 다시 시도하거나 CSV 탭을 이용하세요.")
-                        st.code(str(e))
+                        st.text(str(e))
 
 with tab_csv:
     st.write("필수 열: 날짜, 시가, 고가, 저가, 종가, 거래량 / 선택 열: 외국인, 기관 (일별 순매수 수량, 매도 우위는 음수)")
