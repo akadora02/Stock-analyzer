@@ -8,7 +8,7 @@ import analysis as A
 import data as D
 import meritz_api
 
-st.set_page_config(page_title="Stock Analyzer V3.3.2", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.3.3", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -47,18 +47,31 @@ def lightweight(chart, frame, nview, market, buy):
     for t,(_,r) in zip(times,chart.iterrows()):
         candles.append(dict(time=t,**{k:float(r[k]) for k in ("open","high","low","close")}))
         volumes.append(dict(time=t,value=float(r.volume),color="#d3302c88" if r.close>=r.open else "#1d5bcc88"))
+    selected=st.multiselect("차트 지표", ["ST14","ST34","DEMA5","DEMA20"],default=["ST14","ST34"],key="lw_indicators")
     for n in (14,34):
+        if f"ST{n}" not in selected: continue
         s=A.supertrend(chart,n,2)
         for direction,color in [(1,UP),(-1,DOWN)]:
-            lines.append(dict(color=color,dash=0 if n==14 else 2,data=[dict(time=t,value=float(v)) if np.isfinite(v) and d==direction else dict(time=t) for t,v,d in zip(times,s.line,s.dir)]))
+            segment=[]
+            for t,v,direction_now in zip(times,s.line,s.dir):
+                if np.isfinite(v) and direction_now==direction:
+                    segment.append(dict(time=t,value=float(v)))
+                elif segment:
+                    lines.append(dict(color=color,dash=0 if n==14 else 2,data=segment)); segment=[]
+            if segment: lines.append(dict(color=color,dash=0 if n==14 else 2,data=segment))
+    for n,color in [(5,"#b7791f"),(20,"#805ad5")]:
+        if f"DEMA{n}" in selected:
+            e=A.ema(chart.close,n); de=2*e-A.ema(e,n)
+            lines.append(dict(color=color,dash=0,data=[dict(time=t,value=float(v)) for t,v in zip(times,de) if np.isfinite(v)]))
+    if buy and buy>0: st.caption(f"매수가 대비 현재 등락률: {(chart.close.iloc[-1]/buy-1)*100:+.2f}% (비용 제외)")
     payload=json.dumps(dict(candles=candles,volumes=volumes,lines=lines,nview=nview,precision=2 if market=="US" else 0,intraday="분" in frame,buy=float(buy or 0)),allow_nan=False)
     html="""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script><style>body{margin:0;font:13px sans-serif;color:#333}button{padding:8px 10px;background:#fff;border:1px solid #ccc;border-radius:5px;margin:2px}#chart{height:460px;width:100%}#wrap{background:white}#wrap:fullscreen #chart{height:calc(100vh - 85px)}#info{min-height:32px;font-size:12px}</style></head><body><div id="wrap"><div><button id="plus">＋</button><button id="minus">－</button><button id="left">←</button><button id="right">→</button><button id="reset">초기화</button><button id="full">전체화면</button></div><div id="info">캔들을 터치하면 가격과 거래량 표시</div><div id="chart"></div><small>TradingView Lightweight Charts™ · <a href="https://www.tradingview.com/" target="_blank">TradingView</a> · ST14 실선 / ST34 점선</small></div><script>
 const p=__PAYLOAD__; const el=document.getElementById('chart');
 if(!window.LightweightCharts){el.textContent='차트 라이브러리 로딩 실패. 기존 Plotly 방식을 선택하세요.';}else{
-const c=LightweightCharts.createChart(el,{width:el.clientWidth,height:el.clientHeight,layout:{background:{color:'#ffffff'},textColor:'#444'},grid:{vertLines:{color:'#eee'},horzLines:{color:'#eee'}},rightPriceScale:{scaleMargins:{top:.08,bottom:.28}},timeScale:{timeVisible:p.intraday,secondsVisible:false,rightOffset:3},handleScroll:true,handleScale:true,crosshair:{mode:0}});
+const c=LightweightCharts.createChart(el,{width:el.clientWidth,height:el.clientHeight,layout:{background:{color:'#ffffff'},textColor:'#444'},grid:{vertLines:{color:'#eee'},horzLines:{color:'#eee'}},rightPriceScale:{scaleMargins:{top:.08,bottom:.22}},timeScale:{timeVisible:p.intraday,secondsVisible:false,rightOffset:3},handleScroll:true,handleScale:true,crosshair:{mode:0}});
 const cs=c.addCandlestickSeries({upColor:'#d3302c',downColor:'#1d5bcc',borderVisible:false,wickUpColor:'#d3302c',wickDownColor:'#1d5bcc',priceFormat:{type:'price',precision:p.precision,minMove:p.precision?0.01:1}});cs.setData(p.candles);
 const vs=c.addHistogramSeries({priceScaleId:'',priceFormat:{type:'volume'},lastValueVisible:false,priceLineVisible:false});vs.priceScale().applyOptions({scaleMargins:{top:.78,bottom:0}});vs.setData(p.volumes);
-for(const l of p.lines){const s=c.addLineSeries({color:l.color,lineWidth:1,lineStyle:l.dash,lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false});s.setData(l.data)}
+for(const l of p.lines){const s=c.addLineSeries({color:l.color,lineWidth:1,lineStyle:l.dash,lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null});s.setData(l.data)}
 if(p.buy>0)cs.createPriceLine({price:p.buy,color:'#777',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:'매수가'});
 const ts=c.timeScale();function reset(){ts.setVisibleLogicalRange({from:Math.max(-1,p.candles.length-p.nview),to:p.candles.length+2})}reset();function move(f,shift){const r=ts.getVisibleLogicalRange();if(!r)return;const w=r.to-r.from,m=(r.from+r.to)/2+shift*w;ts.setVisibleLogicalRange({from:m-w*f/2,to:m+w*f/2})}document.getElementById('plus').onclick=()=>move(.75,0);document.getElementById('minus').onclick=()=>move(1.33,0);document.getElementById('left').onclick=()=>move(1,-.25);document.getElementById('right').onclick=()=>move(1,.25);document.getElementById('reset').onclick=reset;document.getElementById('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.getElementById('wrap').requestFullscreen()}catch(e){document.getElementById('info').textContent='전체화면 미지원 브라우저입니다. 가로 화면을 이용하세요.'}};
 new ResizeObserver(()=>c.resize(el.clientWidth,el.clientHeight)).observe(el);c.subscribeCrosshairMove(e=>{const d=e.seriesData.get(cs),v=e.seriesData.get(vs);if(d){const fmt=x=>x.toLocaleString('ko-KR',{maximumFractionDigits:p.precision});document.getElementById('info').textContent='시 '+fmt(d.open)+' / 고 '+fmt(d.high)+' / 저 '+fmt(d.low)+' / 종 '+fmt(d.close)+' / 거래량 '+(v?fmt(v.value):'-')}});
@@ -90,7 +103,7 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V3.3.2")
+st.title("Stock Analyzer V3.3.3")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 with st.expander("메리츠 데이터 연결 확인", expanded=False):
     st.caption("조회 전용 · 국내 일봉/수급 메리츠 우선 · 미국 및 분봉 기존 Yahoo 유지")
@@ -225,6 +238,11 @@ with st.expander("데이터 수집 진단", expanded=True):
     for col,n in quality.items():
         if n: st.warning(f'{col}: 최근 60일 중 {n}일 순매수 절댓값이 거래량 초과. 해당 값은 분석에서 제외합니다.')
     st.caption('원본 수집 건수와 유효 수급 건수는 다를 수 있습니다.')
+    candidate_cols=[c for c in df if c.endswith('_candidate') or c.endswith('_raw')]
+    if candidate_cols:
+        st.caption('수급 차분 후보 및 원본 비교 (진단 전용, 매매 점수 미반영)')
+        st.dataframe(df[['volume']+candidate_cols].tail(10),use_container_width=True)
+
     st.dataframe(df.tail(10).rename(columns={'volume':'거래량','amount':'거래대금','foreign':'외국인','inst':'기관'}),use_container_width=True)
     st.download_button('원본 수집 CSV 다운로드',df.to_csv().encode('utf-8-sig'),file_name='data_check.csv',mime='text/csv')
     for col, label in [('amount','실제 거래대금'),('foreign','외국인 순매수'),('inst','기관 순매수')]:
