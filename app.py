@@ -6,10 +6,9 @@ from plotly.subplots import make_subplots
 
 import analysis as A
 import data as D
-import kb_api
 import meritz_api
 
-st.set_page_config(page_title="Stock Analyzer V3.2", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.3", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -27,8 +26,9 @@ def qty(n: float) -> str:
 
 
 def show(fig):
+    fig.update_layout(autosize=True, legend=dict(orientation="h", font=dict(size=10)))
     try:
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar":False})
     except TypeError:
         st.plotly_chart(fig, use_container_width=True)
 
@@ -57,9 +57,9 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V3.2")
+st.title("Stock Analyzer V3.3")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
-with st.expander("메리츠 데이터 연결 확인", expanded=True):
+with st.expander("메리츠 데이터 연결 확인", expanded=False):
     st.caption("조회 전용 · 국내 일봉/수급 메리츠 우선 · 미국 및 분봉 기존 Yahoo 유지")
     if st.button("삼성전자 500일 데이터 테스트"):
         load.clear()
@@ -155,12 +155,21 @@ if buy>0:
     st.caption("현재 데이터 기준 평가이며 매수 당시 평가가 아닙니다. 지지·저항은 보장되지 않습니다.")
 if market=="KR":
     st.subheader("A~E 조건 확인 (현재 종목)")
-    st.write({k:"충족" if v is True else "미충족" if v is False else "확인 불가" for k,v in A.screens(df).items()})
+    status=lambda v: "충족" if v is True else "미충족" if v is False else "확인 불가"
+    for k, checks in A.screen_details(df).items():
+        with st.expander(f"{k} 검색식 · {status(A.screens(df)[k])} · {sum(v is True for v in checks.values())}/{len(checks)}"):
+            st.dataframe(pd.DataFrame([{"조건":n,"판정":status(v)} for n,v in checks.items()]),hide_index=True,use_container_width=True)
     st.caption("KB 거래량 급증 및 연중 신고가 정의는 잠정 구현. 전체 시장 검색 아님.")
 with st.expander("데이터 수집 진단", expanded=True):
     st.write(f"{name} / {source} / {len(df)}거래일 / {df.index[-1]:%Y-%m-%d}")
     diag = df.attrs.get('diagnostics', {})
-    st.write(diag.get('sources', {}))
+    st.dataframe(pd.DataFrame([{'항목':k,'출처':v} for k,v in diag.get('sources', {}).items()]),hide_index=True,use_container_width=True)
+    quality=A.flow_quality(df)
+    for col,n in quality.items():
+        if n: st.warning(f'{col}: 최근 60일 중 {n}일 순매수 절댓값이 거래량 초과. 해당 값은 분석에서 제외합니다.')
+    st.caption('원본 수집 건수와 유효 수급 건수는 다를 수 있습니다.')
+    st.dataframe(df.tail(10).rename(columns={'volume':'거래량','amount':'거래대금','foreign':'외국인','inst':'기관'}),use_container_width=True)
+    st.download_button('원본 수집 CSV 다운로드',df.to_csv().encode('utf-8-sig'),file_name='data_check.csv',mime='text/csv')
     for col, label in [('amount','실제 거래대금'),('foreign','외국인 순매수'),('inst','기관 순매수')]:
         count = int(df[col].notna().sum()) if col in df else 0
         recent = int(df[col].tail(20).notna().sum()) if col in df else 0
@@ -210,6 +219,7 @@ st.caption(" · ".join(f"{k} {w * s:+.1f}/{w}" for k, (w, s, _) in R["sig"].item
 
 # ---------------- 수급 ----------------
 st.subheader("외국인·기관 수급")
+if any(A.flow_quality(df).values()): st.warning("수급 단위 또는 집계 범위 불일치 의심: 비정상 수급은 점수 및 조건검색에서 제외합니다. 원본을 증권사와 대조하세요.")
 if R["flows"]:
     cols = st.columns(len(R["flows"]))
     for col, f in zip(cols, R["flows"].values()):
@@ -256,19 +266,19 @@ show(fig)
 # ---------------- 누적 순매수 ----------------
 if R["comb"]:
     st.subheader("누적 순매수와 주가")
-    M = min(90, len(d))
+    M = min(60, len(d))
     x = d.iloc[-M:]
     f2 = make_subplots(specs=[[{"secondary_y": True}]])
     if "foreign" in x:
-        f2.add_trace(go.Scatter(x=x.index, y=x["foreign"].fillna(0).cumsum(), name="외국인 누적", line=dict(color=UP, width=1.6)))
+        f2.add_trace(go.Scatter(x=x.index, y=x["foreign"].cumsum(), name="외국인 누적", line=dict(color=UP, width=1.6)))
     if "inst" in x:
-        f2.add_trace(go.Scatter(x=x.index, y=x["inst"].fillna(0).cumsum(), name="기관 누적", line=dict(color=DOWN, width=1.6)))
+        f2.add_trace(go.Scatter(x=x.index, y=x["inst"].cumsum(), name="기관 누적", line=dict(color=DOWN, width=1.6)))
     f2.add_trace(go.Scatter(x=x.index, y=x["close"], name="주가", line=dict(color=NEU, width=1, dash="dash")), secondary_y=True)
     f2.update_layout(height=300, margin=dict(l=6, r=6, t=10, b=6), legend=dict(orientation="h", y=-0.15), dragmode="pan")
-    f2.update_yaxes(tickformat=",", secondary_y=False)
-    f2.update_yaxes(tickformat=",", secondary_y=True, showgrid=False)
+    f2.update_yaxes(tickformat=",.0f", secondary_y=False)
+    f2.update_yaxes(tickformat=",.0f" if market=="KR" else ",.2f", secondary_y=True, showgrid=False)
     show(f2)
-    st.caption("누적선이 오르는데 주가가 제자리면 매집, 누적선이 꺾이는데 주가만 오르면 괴리입니다.")
+    st.caption("누적 순매수와 주가의 괴리는 참고 신호이며 실제 매집을 확정하지 않습니다.")
 
 # ---------------- 매물대 ----------------
 st.subheader(f"매물대 (최근 {min(120, len(d))}일 거래량 추정 분포)")

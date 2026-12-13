@@ -170,9 +170,9 @@ def classify_flow(s5: float, s20: float, v5: float, v20: float, thr: float = 0.0
     b = s5 / v5 if v5 else 0
     p20, n20, p5, n5 = a > thr, a < -thr, b > thr, b < -thr
     if p20 and p5:
-        return 1, "매집 중"
+        return 1, "순매수 우위"
     if n20 and n5:
-        return -1, "이탈 중"
+        return -1, "순매도 우위"
     if p20:
         return 0, "매수 둔화"
     if n20:
@@ -194,12 +194,12 @@ def flow_stats(df: pd.DataFrame, col: str, name: str) -> dict:
 
 def flow_summary(comb: dict, r20: float) -> str:
     a = comb["label"]
-    if a == "매집 중":
-        t = ("매집 중이며 주가는 아직 크게 오르지 않았습니다. 수급이 주가보다 먼저 움직이는 구간일 수 있습니다."
-             if r20 < 0.05 else "매집 중이고 주가도 함께 오르는 동행 상승입니다.")
-    elif a == "이탈 중":
-        t = ("물량을 걷어내는 중이며 주가도 하락으로 반영되고 있습니다."
-             if r20 <= -0.05 else "물량을 걷어내는 중인데 주가는 버티고 있습니다. 괴리가 길어지면 하락 압력이 될 수 있습니다.")
+    if a == "순매수 우위":
+        t = ("순매수 우위이며 주가는 아직 크게 오르지 않았습니다. 수급이 주가보다 먼저 움직이는 구간일 수 있습니다."
+             if r20 < 0.05 else "순매수 우위이고 주가도 함께 오르는 동행 상승입니다.")
+    elif a == "순매도 우위":
+        t = ("순매도와 주가 하락이 함께 관찰됩니다."
+             if r20 <= -0.05 else "순매도 우위인데 주가는 버티고 있습니다. 괴리가 길어지면 하락 압력이 될 수 있습니다.")
     elif a == "매수 둔화":
         t = "최근 20일은 순매수였지만 최근 5일은 힘이 빠졌습니다. 차익실현 여부를 확인하세요."
     elif a == "매도 둔화":
@@ -223,7 +223,7 @@ def analyze(df: pd.DataFrame) -> dict:
     """df: 날짜 인덱스(오름차순), 열 open/high/low/close/volume, 선택 foreign/inst."""
     if len(df) < 60:
         raise ValueError(f"데이터가 {len(df)}일뿐입니다. 최소 60거래일이 필요합니다.")
-    df = df.copy()
+    df = validated_flows(df)
     c = df["close"]
     ind = {
         "cmf": cmf(df), "obv": obv(df), "rvol": rvol(df), "qqe": qqe(c),
@@ -391,7 +391,8 @@ def weekly(df):
     return reversal(w)
 
 
-def screens(df):
+def screen_details(df):
+    df=validated_flows(df)
     c,v=df.close,df.volume
     de=lambda n: 2*ema(c,n)-ema(ema(c,n),n)
     cross=lambda a,b: bool(a.iloc[-1]>b.iloc[-1] and a.iloc[-2]<=b.iloc[-2])
@@ -406,7 +407,27 @@ def screens(df):
     # provisional interpretation of KB period volume surge
     surge=bool(vol.between(.3,.8).any())
     high=c.rolling(252,min_periods=252).max(); annual=bool((c.tail(60)>=high.tail(60)).any()) if len(c)>=311 else None
-    return {'A':combine(surge,up,du,flow('foreign',3),flow('inst',2),amount(20,1e10)), 'B':combine(cross(de(5),de(20)),cross(v.rolling(5).mean(),v.rolling(20).mean()),amount(1,3e10)), 'C':combine(cross(o.rolling(5).mean(),o.rolling(20).mean()),amount(1,3e10),annual), 'D':combine(amount(1,3e10),up,du), 'E':combine(up,du,amount(1,1e10),bool(a.pdi.iloc[-1]>a.mdi.iloc[-1]),bool(c.tail(20).max()/c.tail(20).min()<=1.2),bool(c.iloc[-1]>c.rolling(20).mean().iloc[-1]))}
+    return {'A':{'거래량 급증 (잠정)':surge,'OBV 2일 상승':up,'DEMA5 2일 상승':du,'외국인 10일 중 3일 순매수':flow('foreign',3),'기관 10일 중 2일 순매수':flow('inst',2),'20일 평균 거래대금 100억 이상':amount(20,1e10)}, 'B':{'DEMA5/20 상향 교차':cross(de(5),de(20)),'거래량 SMA5/20 상향 교차':cross(v.rolling(5).mean(),v.rolling(20).mean()),'거래대금 300억 이상':amount(1,3e10)}, 'C':{'OBV SMA5/20 상향 교차':cross(o.rolling(5).mean(),o.rolling(20).mean()),'거래대금 300억 이상':amount(1,3e10),'60일 내 연중 신고가 (잠정)':annual}, 'D':{'거래대금 300억 이상':amount(1,3e10),'OBV 2일 상승':up,'DEMA5 2일 상승':du}, 'E':{'OBV 2일 상승':up,'DEMA5 2일 상승':du,'거래대금 100억 이상':amount(1,1e10),'+DI > -DI':bool(a.pdi.iloc[-1]>a.mdi.iloc[-1]),'20일 종가 변동폭 20% 이하':bool(c.tail(20).max()/c.tail(20).min()<=1.2),'종가 > SMA20':bool(c.iloc[-1]>c.rolling(20).mean().iloc[-1])}}
+
+def screens(df):
+    return {k: False if False in v.values() else None if None in v.values() else True for k,v in screen_details(df).items()}
+
+def flow_quality(df):
+    issues={}
+    for col in ('foreign','inst'):
+        if col not in df: continue
+        x=df[col]; v=df.volume
+        bad=x.notna() & v.notna() & (x.abs()>v)
+        issues[col]=int(bad.tail(60).sum())
+    return issues
+
+def validated_flows(df):
+    out=df.copy()
+    for col in ('foreign','inst'):
+        if col in out:
+            out[col]=out[col].where(out[col].abs()<=out.volume)
+    return out
+
 
 
 def position(df,buy):
