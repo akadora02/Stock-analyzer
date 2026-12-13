@@ -1,6 +1,6 @@
-# Stock Analyzer V3.3
-기존 V3.2에서 app.py와 analysis.py를 교체하세요. Secrets 및 meritz_api.py는 그대로 유지합니다.
-- 일별 순매수 절댓값이 일별 거래량보다 큰 경우 분석에서 제외합니다. 단위/시장 범위 불일치 가능성이 있으며 자동 단위 환산하지 않습니다.
-- A~E 세부 판정, 원본 CSV 및 최근 10일 확인, 모바일 차트 개선.
-- 연속조회 경고는 유지합니다. 실제 API 원본 및 증권사 화면 대조가 필요합니다.
-- 전체 시장 검색은 아직 미구현. 조회 전용.
+# Stock Analyzer V3.3.2
+압축 해제 후 저장소 루트에 파일을 업로드하세요. pages/api_test.py는 pages 폴더에 유지합니다. 기존 Streamlit Secrets는 변경하지 않습니다.
+- 메리츠 API 및 V3.3 수급 검증, A~E 조건검색 유지.
+- TradingView Lightweight Charts 4.2.3 (외부 CDN) 및 Plotly 선택 지원.
+- 수급 단위 불일치 및 연속조회 경고는 미해결. 전체 시장 검색 미구현.
+- 모바일 터치 및 전체화면은 실제 환경 검증 필요. 조회 전용.

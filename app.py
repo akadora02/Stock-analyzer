@@ -8,7 +8,7 @@ import analysis as A
 import data as D
 import meritz_api
 
-st.set_page_config(page_title="Stock Analyzer V3.3", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.3.2", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -28,9 +28,42 @@ def qty(n: float) -> str:
 def show(fig):
     fig.update_layout(autosize=True, legend=dict(orientation="h", font=dict(size=10)))
     try:
-        st.plotly_chart(fig, width="stretch", config={"displayModeBar":False})
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar":True,"scrollZoom":True,"displaylogo":False,"doubleClick":"reset"})
     except TypeError:
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar":True,"scrollZoom":True,"displaylogo":False})
+
+
+def lightweight(chart, frame, nview, market, buy):
+    import json
+    import streamlit.components.v1 as components
+    # Epoch seconds for intraday; business-day strings for daily/weekly/monthly.
+    idx=chart.index
+    if "분" in frame:
+        if idx.tz is None: idx=idx.tz_localize("Asia/Seoul" if market=="KR" else "America/New_York", ambiguous="infer", nonexistent="shift_forward")
+        times=[int(t.timestamp()) for t in idx]
+    else:
+        times=idx.strftime("%Y-%m-%d").tolist()
+    candles=[]; volumes=[]; lines=[]
+    for t,(_,r) in zip(times,chart.iterrows()):
+        candles.append(dict(time=t,**{k:float(r[k]) for k in ("open","high","low","close")}))
+        volumes.append(dict(time=t,value=float(r.volume),color="#d3302c88" if r.close>=r.open else "#1d5bcc88"))
+    for n in (14,34):
+        s=A.supertrend(chart,n,2)
+        for direction,color in [(1,UP),(-1,DOWN)]:
+            lines.append(dict(color=color,dash=0 if n==14 else 2,data=[dict(time=t,value=float(v)) if np.isfinite(v) and d==direction else dict(time=t) for t,v,d in zip(times,s.line,s.dir)]))
+    payload=json.dumps(dict(candles=candles,volumes=volumes,lines=lines,nview=nview,precision=2 if market=="US" else 0,intraday="분" in frame,buy=float(buy or 0)),allow_nan=False)
+    html="""<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script><style>body{margin:0;font:13px sans-serif;color:#333}button{padding:8px 10px;background:#fff;border:1px solid #ccc;border-radius:5px;margin:2px}#chart{height:460px;width:100%}#wrap{background:white}#wrap:fullscreen #chart{height:calc(100vh - 85px)}#info{min-height:32px;font-size:12px}</style></head><body><div id="wrap"><div><button id="plus">＋</button><button id="minus">－</button><button id="left">←</button><button id="right">→</button><button id="reset">초기화</button><button id="full">전체화면</button></div><div id="info">캔들을 터치하면 가격과 거래량 표시</div><div id="chart"></div><small>TradingView Lightweight Charts™ · <a href="https://www.tradingview.com/" target="_blank">TradingView</a> · ST14 실선 / ST34 점선</small></div><script>
+const p=__PAYLOAD__; const el=document.getElementById('chart');
+if(!window.LightweightCharts){el.textContent='차트 라이브러리 로딩 실패. 기존 Plotly 방식을 선택하세요.';}else{
+const c=LightweightCharts.createChart(el,{width:el.clientWidth,height:el.clientHeight,layout:{background:{color:'#ffffff'},textColor:'#444'},grid:{vertLines:{color:'#eee'},horzLines:{color:'#eee'}},rightPriceScale:{scaleMargins:{top:.08,bottom:.28}},timeScale:{timeVisible:p.intraday,secondsVisible:false,rightOffset:3},handleScroll:true,handleScale:true,crosshair:{mode:0}});
+const cs=c.addCandlestickSeries({upColor:'#d3302c',downColor:'#1d5bcc',borderVisible:false,wickUpColor:'#d3302c',wickDownColor:'#1d5bcc',priceFormat:{type:'price',precision:p.precision,minMove:p.precision?0.01:1}});cs.setData(p.candles);
+const vs=c.addHistogramSeries({priceScaleId:'',priceFormat:{type:'volume'},lastValueVisible:false,priceLineVisible:false});vs.priceScale().applyOptions({scaleMargins:{top:.78,bottom:0}});vs.setData(p.volumes);
+for(const l of p.lines){const s=c.addLineSeries({color:l.color,lineWidth:1,lineStyle:l.dash,lastValueVisible:false,priceLineVisible:false,crosshairMarkerVisible:false});s.setData(l.data)}
+if(p.buy>0)cs.createPriceLine({price:p.buy,color:'#777',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:'매수가'});
+const ts=c.timeScale();function reset(){ts.setVisibleLogicalRange({from:Math.max(-1,p.candles.length-p.nview),to:p.candles.length+2})}reset();function move(f,shift){const r=ts.getVisibleLogicalRange();if(!r)return;const w=r.to-r.from,m=(r.from+r.to)/2+shift*w;ts.setVisibleLogicalRange({from:m-w*f/2,to:m+w*f/2})}document.getElementById('plus').onclick=()=>move(.75,0);document.getElementById('minus').onclick=()=>move(1.33,0);document.getElementById('left').onclick=()=>move(1,-.25);document.getElementById('right').onclick=()=>move(1,.25);document.getElementById('reset').onclick=reset;document.getElementById('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.getElementById('wrap').requestFullscreen()}catch(e){document.getElementById('info').textContent='전체화면 미지원 브라우저입니다. 가로 화면을 이용하세요.'}};
+new ResizeObserver(()=>c.resize(el.clientWidth,el.clientHeight)).observe(el);c.subscribeCrosshairMove(e=>{const d=e.seriesData.get(cs),v=e.seriesData.get(vs);if(d){const fmt=x=>x.toLocaleString('ko-KR',{maximumFractionDigits:p.precision});document.getElementById('info').textContent='시 '+fmt(d.open)+' / 고 '+fmt(d.high)+' / 저 '+fmt(d.low)+' / 종 '+fmt(d.close)+' / 거래량 '+(v?fmt(v.value):'-')}});
+}</script></body></html>""".replace("__PAYLOAD__",payload)
+    components.html(html,height=560,scrolling=False)
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -57,7 +90,7 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V3.3")
+st.title("Stock Analyzer V3.3.2")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 with st.expander("메리츠 데이터 연결 확인", expanded=False):
     st.caption("조회 전용 · 국내 일봉/수급 메리츠 우선 · 미국 및 분봉 기존 Yahoo 유지")
@@ -74,6 +107,7 @@ with st.expander("메리츠 데이터 연결 확인", expanded=False):
 
 tab_auto, tab_csv, tab_demo, tab_batch = st.tabs(["자동 수집", "CSV 업로드", "예시", "일괄 분석"])
 df, name, source = None, "", ""
+code = None
 
 with tab_auto:
     market = st.radio("시장", ["KR", "US"], horizontal=True)
@@ -137,18 +171,41 @@ if df is None:
 st.subheader("멀티 타임프레임 차트")
 frame=st.selectbox("봉 단위",["일봉","주봉","월봉","1분","5분","15분","30분","60분"])
 try:
-    chart=df if frame=="일봉" else D.resample_bars(df,"W-FRI" if frame=="주봉" else "M") if frame in ["주봉","월봉"] else D.yahoo(code,market,frame.replace("분","m"))[0] if q and source not in ["업로드 파일","예시 데이터"] else (_ for _ in ()).throw(ValueError("분봉은 자동 수집 종목만 지원"))
-    fig0=make_subplots(rows=2,cols=1,shared_xaxes=True,row_heights=[.8,.2])
-    fig0.add_trace(go.Candlestick(x=chart.index,open=chart.open,high=chart.high,low=chart.low,close=chart.close,increasing_line_color=UP,decreasing_line_color=DOWN),1,1)
+    chart=df if frame=="일봉" else D.resample_bars(df,"W-FRI" if frame=="주봉" else "M") if frame in ["주봉","월봉"] else D.yahoo(code,market,frame.replace("분","m"))[0] if code and q and source not in ["업로드 파일","예시 데이터"] else (_ for _ in ()).throw(ValueError("분봉은 자동 수집 종목만 지원"))
+    chart=chart.copy()
+    chart.index=pd.to_datetime(chart.index,errors="coerce")
+    chart=chart.loc[~chart.index.isna() & ~chart.index.duplicated()].sort_index()
+    chart=chart.dropna(subset=["open","high","low","close","volume"])
+    if len(chart)<2: raise ValueError("유효 봉이 2개 미만입니다. 다른 봉 단위를 선택하세요.")
+    st.caption(f"{frame} · {len(chart)}개 봉 · {chart.index[-1]:%Y-%m-%d %H:%M}")
+    window=st.radio("표시 범위",["30봉","60봉","120봉","전체"],index=1,horizontal=True,key="chart_window")
+    nview=len(chart) if window=="전체" else min(len(chart),int(window[:-1]))
+    # Category axis removes non-trading gaps and avoids date-axis autoscale issues.
+    labels=chart.index.strftime("%m-%d %H:%M" if "분" in frame else "%Y-%m-%d").tolist()
+    x=list(range(len(chart)))
+    fig0=make_subplots(rows=2,cols=1,shared_xaxes=True,row_heights=[.76,.24],vertical_spacing=.025)
+    fig0.add_trace(go.Candlestick(x=x,open=chart.open,high=chart.high,low=chart.low,close=chart.close,name="주가",increasing_line_color=UP,decreasing_line_color=DOWN),1,1)
     for n in [14,34]:
-        t=A.supertrend(chart,n,2); fig0.add_trace(go.Scatter(x=chart.index,y=t.line,name=f"ST {n}"),1,1)
-    fig0.add_trace(go.Bar(x=chart.index,y=chart.volume,name="거래량"),2,1)
-    fig0.update_layout(xaxis_rangeslider_visible=False,height=450); show(fig0)
+        t=A.supertrend(chart,n,2)
+        for direction,color in [(1,UP),(-1,DOWN)]:
+            fig0.add_trace(go.Scatter(x=x,y=t.line.where(t.dir==direction),name=f"ST {n} {'상승' if direction==1 else '하락'}",line=dict(color=color,width=1.4,dash="solid" if n==14 else "dot"),connectgaps=False),1,1)
+    fig0.add_trace(go.Bar(x=x,y=chart.volume,name="거래량",marker_color=np.where(chart.close>=chart.open,UP,DOWN),opacity=.65),2,1)
+    ticks=list(range(0,len(chart),max(1,nview//5)))
+    if len(chart)-1 not in ticks: ticks.append(len(chart)-1)
+    fig0.update_xaxes(type="linear",tickmode="array",tickvals=ticks,ticktext=[labels[i] for i in ticks],range=[len(chart)-nview-.7,len(chart)-.3],rangeslider_visible=False,showgrid=False)
+    fig0.update_yaxes(side="right",tickformat=",.2f" if market=="US" else ",.0f",row=1,col=1)
+    fig0.update_yaxes(side="right",tickformat="~s",rangemode="tozero",row=2,col=1)
+    fig0.update_layout(height=530,margin=dict(l=8,r=12,t=35,b=12),dragmode="pan",hovermode="x unified",legend=dict(orientation="h",y=-.15),uirevision=f"{name}-{frame}-{window}")
+    engine=st.radio("차트 방식",["TradingView 스타일","기존 Plotly"],horizontal=True)
+    if engine=="기존 Plotly":
+        show(fig0)
+    else:
+        lightweight(chart, frame, nview, market, st.session_state.get("position_buy",0))
     if len(chart)>=60: st.write("선택 봉 전환 등급:",A.reversal(chart)['grade'])
     st.caption("미완료 봉 포함 가능. 아래 종합 분석은 일봉 기준.")
 except Exception as e: st.warning(f"선택 봉 조회 실패: {e}")
 st.subheader("보유 종목 분석")
-buy=st.number_input("평균 매수가 (현지 통화)",min_value=0.0,step=0.01 if market=="US" else 100.0)
+buy=st.number_input("평균 매수가 (현지 통화)",min_value=0.0,step=0.01 if market=="US" else 100.0,key="position_buy")
 quantity=st.number_input("보유 수량",min_value=0.0,value=1.0)
 if buy>0:
     p=A.position(df,buy); st.metric("수익률",f"{p['return_pct']:+.2f}%"); st.metric("평가손익",f0((df.close.iloc[-1]-buy)*quantity)); st.write(p['verdict']); st.write("지지 후보",p['stop'],"저항 후보",p['target'],"현재가 기준 손익비",p['rr']); st.write(f"매수가의 현재 POC 대비 거리: {p['buy_vs_poc']:+.2f}%")
