@@ -6,8 +6,9 @@ from plotly.subplots import make_subplots
 
 import analysis as A
 import data as D
+import kb_api
 
-st.set_page_config(page_title="Stock Analyzer V3.0", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.1", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -44,8 +45,25 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V3.0")
+st.title("Stock Analyzer V3.1")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
+with st.expander("KB증권 API 연결 테스트", expanded=True):
+    st.caption("인증만 검사합니다. 주문 및 계좌 조회는 실행하지 않습니다.")
+    try:
+        kb_key = str(st.secrets.get("KB_APP_KEY", "")).strip()
+        kb_secret = str(st.secrets.get("KB_APP_SECRET", "")).strip()
+    except Exception:
+        kb_key = kb_secret = ""
+    st.write("API Key: " + ("등록됨" if kb_key else "미등록"))
+    st.write("API Secret: " + ("등록됨" if kb_secret else "미등록"))
+    if st.button("KB API 연결 테스트 실행", disabled=not (kb_key and kb_secret)):
+        with st.spinner("KB 서버 인증 확인 중..."):
+            st.session_state["kb_test_result"] = kb_api.test_connection(kb_key, kb_secret)
+    if "kb_test_result" in st.session_state:
+        ok, msg = st.session_state["kb_test_result"]
+        (st.success if ok else st.error)(msg)
+    st.caption("기존 시세 수집 방식은 유지됩니다. KB 데이터 수집은 인증 확인 후 연결합니다.")
+
 
 tab_auto, tab_csv, tab_demo, tab_batch = st.tabs(["자동 수집", "CSV 업로드", "예시", "일괄 분석"])
 df, name, source = None, "", ""
