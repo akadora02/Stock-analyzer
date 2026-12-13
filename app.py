@@ -8,7 +8,7 @@ import analysis as A
 import data as D
 import meritz_api
 
-st.set_page_config(page_title="Stock Analyzer V3.3.4", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.4", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -103,7 +103,7 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V3.3.4")
+st.title("Stock Analyzer V3.4")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 with st.expander("메리츠 데이터 연결 확인", expanded=False):
     st.caption("조회 전용 · 국내 일봉/수급 메리츠 우선 · 미국 및 분봉 기존 Yahoo 유지")
@@ -118,66 +118,39 @@ with st.expander("메리츠 데이터 연결 확인", expanded=False):
         except Exception as e: st.error(str(e))
 
 
-tab_auto, tab_csv, tab_demo, tab_batch = st.tabs(["자동 수집", "CSV 업로드", "예시", "일괄 분석"])
+if 'pending_mode' in st.session_state:
+    st.session_state['main_mode']=st.session_state.pop('pending_mode')
+    st.session_state['single_code']=st.session_state.pop('pending_code')
+    st.session_state['single_market']='KR'
+mode=st.radio('메뉴',['개별 종목 분석','조건검색'],horizontal=True,key='main_mode',label_visibility='collapsed')
+if mode=='조건검색':
+    import scan_ui
+    scan_ui.render()
+    st.stop()
 df, name, source = None, "", ""
 code = None
-
-with tab_auto:
-    market = st.radio("시장", ["KR", "US"], horizontal=True)
-    q = st.text_input("종목명 또는 코드 / 미국 티커", placeholder="005930 또는 NVDA")
-    days = st.slider("분석 기간 (거래일)", 100, 500, 400, 20)
-    go_btn = st.button("분석하기", type="primary")
-    if go_btn or q:
-        if not q.strip():
-            st.info("종목명이나 코드를 입력하세요.")
+market = st.radio("시장", ["KR", "US"], horizontal=True,key="single_market")
+q = st.text_input("종목명 또는 코드 / 미국 티커", placeholder="005930 또는 NVDA",key="single_code")
+days = st.slider("분석 기간 (거래일)", 100, 500, 400, 20)
+go_btn = st.button("분석하기", type="primary")
+if go_btn or q:
+    if not q.strip():
+        st.info("종목명이나 코드를 입력하세요.")
+    else:
+        hits = lookup(q) if market=="KR" else [(q.upper(),q.upper())]
+        if not hits:
+            st.error("종목을 찾지 못했습니다. 6자리 종목코드로 입력해 보세요.")
         else:
-            hits = lookup(q) if market=="KR" else [(q.upper(),q.upper())]
-            if not hits:
-                st.error("종목을 찾지 못했습니다. 6자리 종목코드로 입력해 보세요.")
-            else:
-                label = st.selectbox("종목 선택", [f"{n} ({c})" for n, c in hits]) if len(hits) > 1 else f"{hits[0][0]} ({hits[0][1]})"
-                nm, code = next((n, c) for n, c in hits if f"{n} ({c})" == label)
-                with st.spinner("데이터를 가져오는 중..."):
-                    try:
-                        df, source = load(code, days, market)
-                        name = nm
-                    except Exception as e:  # noqa: BLE001
-                        st.error("데이터를 가져오지 못했습니다. 잠시 후 다시 시도하거나 CSV 탭을 이용하세요.")
-                        st.text(str(e))
+            label = st.selectbox("종목 선택", [f"{n} ({c})" for n, c in hits]) if len(hits) > 1 else f"{hits[0][0]} ({hits[0][1]})"
+            nm, code = next((n, c) for n, c in hits if f"{n} ({c})" == label)
+            with st.spinner("데이터를 가져오는 중..."):
+                try:
+                    df, source = load(code, days, market)
+                    name = nm
+                except Exception as e:  # noqa: BLE001
+                    st.error("데이터를 가져오지 못했습니다. 잠시 후 다시 시도하세요.")
+                    st.text(str(e))
 
-with tab_csv:
-    st.write("필수 열: 날짜, 시가, 고가, 저가, 종가, 거래량 / 선택 열: 외국인, 기관 (일별 순매수 수량, 매도 우위는 음수)")
-    up = st.file_uploader("CSV 파일", type=["csv", "txt", "tsv"])
-    if up is not None:
-        try:
-            df, name, source = D.parse_csv(up), up.name.rsplit(".", 1)[0], "업로드 파일"
-        except Exception as e:  # noqa: BLE001
-            st.error(str(e))
-
-with tab_demo:
-    st.write("임의로 만든 예시 데이터로 화면 구성을 확인합니다.")
-    if st.button("예시 데이터 보기"):
-        df, name, source = A.sample_data(), "예시 종목", "예시 데이터"
-
-with tab_batch:
-    raw = st.text_area("종목코드 (한 줄에 코드 하나, 선택적으로 검색식 A~E를 공백 뒤에 입력)", key="batch")
-    if st.button("일괄 분석 실행"):
-        import re
-        rows=[]
-        codes={}
-        for line in raw.splitlines():
-            parts=line.split()
-            if parts and re.fullmatch(r"\d{6}",parts[0]):
-                codes.setdefault(parts[0],set()).update(x for x in parts[1:] if x in "ABCDE" and len(x)==1)
-        for code, tags in list(codes.items())[:20]:
-            try:
-                dd, src=load(code,300); v=A.reversal(dd)
-                rows.append({"코드":code,"검색식": ",".join(sorted(tags)),"중복":len(tags),"등급":v['grade'],"전환점수":v['score'],"기준일":str(dd.index[-1].date())})
-            except Exception as e: st.warning(f"{code}: {e}")
-        if rows:
-            t=pd.DataFrame(rows); t['순서']=t['등급'].map({'A+':0,'A':1,'B':2,'C':3,'D':4,'과열':5})
-            st.dataframe(t.sort_values(['순서','중복','전환점수'],ascending=[True,False,False]).drop(columns='순서'),hide_index=True)
-        st.caption("최대 20종목. ETF 여부는 자동 확인하지 않습니다.")
 if df is None:
     st.stop()
 
