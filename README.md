@@ -27,3 +27,6 @@
 
 ## V3.1 인증 진단
 기존 5개 파일과 신규 kb_api.py를 GitHub에 업로드합니다. 기존 Secrets의 KB_APP_KEY, KB_APP_SECRET을 유지하세요. 앱 상단 연결 테스트 버튼을 누릅니다. 공식 API 명세의 dataHeader/dataBody 형식으로 토큰만 요청합니다. 실제 거래대금 및 수급 연동은 아직 구현하지 않았습니다. 해외 IP 제한으로 Streamlit Cloud에서 실패할 수 있습니다. 키와 토큰은 화면에 출력하지 않습니다.
+
+## V3.2
+기존 파일 유지, app.py 교체 및 meritz_api.py 추가. Secrets MERITZ_APP_KEY / MERITZ_APP_SECRET 유지. 국내 일봉은 메리츠 TJ(통합 거래량·거래대금, 정규장 종가) 우선, 실패 시 기존 수집원. KB 조건검색과 시장 범위 차이가 있을 수 있음. 미국/분봉은 기존 Yahoo. 전체 시장 자동검색 및 성과검증은 미구현. 실서버 데이터 검증 필요. 주문 없음.
