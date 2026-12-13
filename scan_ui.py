@@ -1,6 +1,7 @@
 import pandas as pd
 import streamlit as st
 import scanner
+from scan_store import Store
 
 def render():
     st.header('전체 시장 조건검색')
@@ -11,33 +12,52 @@ def render():
     market=st.radio('검색 시장',['전체','KOSPI','KOSDAQ'],horizontal=True)
     selected=st.multiselect('조건검색식',list('ABCDE'),default=list('ABCDE'))
     batch=st.number_input('한 번에 처리할 종목 수',min_value=10,max_value=300,value=50,step=10)
-    st.caption('API 호출 제한 및 전체 시장 소요시간 미검증. 초기 버전은 분할 실행하며 같은 세션에서 이어서 검색합니다. 브라우저 세션 종료 시 진행 상태가 사라질 수 있습니다.')
-    config=(str(target.date()),market,tuple(selected))
-    if st.button('종목찾기',type='primary',disabled=not selected):
-        if target.weekday()>=5 or (target.date()==now.date() and now.hour<20): st.error('최근 마감 거래일을 선택하세요.'); return
-        try:
-            with st.spinner('종목 목록 수집 중'):
-                items=scanner.universe(market)
-            st.session_state.scan_job={'config':config,'items':items,'rows':[],'errors':[],'pos':0}
-        except Exception as e: st.error(f'종목 목록 수집 실패: {e}'); return
-        run=True
-    else: run=False
-    job=st.session_state.get('scan_job')
-    if not job or job['config']!=config: return
-    total=len(job['items'])
-    if job['pos']<total and st.button('이어서 검색'): run=True
-    progress=st.progress(job['pos']/total,text=f"{job['pos']}/{total} 처리")
-    if run:
+    st.caption('완료 종목은 즉시 저장. 신규 상장 반영은 종목 목록 새로고침으로 실행합니다.')
+    url=str(st.secrets.get('SUPABASE_URL','')); token=str(st.secrets.get('SUPABASE_SERVICE_ROLE_KEY',''))
+    if bool(url)!=bool(token): st.error('Supabase 설정 두 항목을 모두 입력하세요.'); return
+    store=Store(url,token)
+    if not store.url: st.warning('임시 서버 저장 모드: 서버 재시작 시 삭제될 수 있습니다.')
+    else: st.caption('Supabase 영구 저장 모드')
+    day=str(target.date())+'-v341'
+    if target.weekday()>=5 or (target.date()==now.date() and now.hour<20): st.warning('최근 마감 거래일을 선택하세요.'); return
+    @st.cache_data(ttl=600,show_spinner=False)
+    def listing(m): return scanner.universe(m)
+    if st.button('종목 목록 새로고침'): listing.clear()
+    try:
+        items=listing(market); saved=store.load(day)
+    except Exception as e: st.error(f'목록 또는 저장소 조회 실패: {e}'); return
+    pending=[i for i in items if i['Code'] not in saved]
+    total=len(items)
+    st.write(f'전체 {total} · 완료 {total-len(pending)} · 남은 {len(pending)}')
+    progress=st.progress((total-len(pending))/total)
+    errors=[]
+    if st.button(f'남은 {len(pending)}종목 이어서 검색',type='primary',disabled=not selected or not pending):
         key=str(st.secrets.get('MERITZ_APP_KEY','')).strip(); secret=str(st.secrets.get('MERITZ_APP_SECRET','')).strip()
         if not key or not secret: st.error('메리츠 Secrets 필요'); return
-        for item in job['items'][job['pos']:job['pos']+int(batch)]:
-            try: job['rows'].append(scanner.scan_one(item,target,selected,key,secret))
-            except Exception as e: job['errors'].append({'코드':item['Code'],'종목':item['Name'],'오류':str(e)})
-            job['pos']+=1
-            progress.progress(job['pos']/total,text=f"{job['pos']}/{total} 처리 · {item['Name']}")
-            if len(job['errors'])>=5 and job['pos']>=5 and len(job['rows'])==0: st.warning('연속 조회 실패: 연결 및 기준일 확인 후 이어서 검색하세요.'); break
-    st.write(f"처리 {job['pos']}/{total} · 성공 {len(job['rows'])} · 실패 {len(job['errors'])}")
-    if job['pos']<total: st.warning('부분 결과: 전체 시장 검색 미완료')
+        consecutive=0
+        for item in pending[:int(batch)]:
+            try:
+                row=scanner.scan_one(item,target,list('ABCDE'),key,secret)
+            except Exception as e:
+                errors.append({'코드':item['Code'],'종목':item['Name'],'오류':str(e)}); consecutive+=1
+                if consecutive>=5: st.warning('연속 조회 실패: 검색 중단'); break
+                continue
+            try: store.save(day,item['Code'],row)
+            except Exception as e: st.error(f'저장 실패: {e}'); break
+            saved[item['Code']]=row; consecutive=0
+            done=sum(i['Code'] in saved for i in items)
+            progress.progress(done/total,text=f'완료 {done}/{total} · 남은 {total-done} · {item["Name"]}')
+    rows=[]
+    for item in items:
+        if item['Code'] not in saved: continue
+        row=dict(saved[item['Code']]); row['종목']=item['Name']; row['시장']=item['Market']
+        for field in ['검색식','확인불가']:
+            row[field]=' · '.join(k for k in selected if k in row[field].split(' · '))
+        row['중복']=len(row['검색식'].split(' · ')) if row['검색식'] else 0
+        rows.append(row)
+    job={'rows':rows,'errors':errors}
+    st.write(f'완료 {len(rows)}/{total} · 남은 {total-len(rows)} · 이번 조회 실패 {len(errors)}')
+    if len(rows)<total: st.warning('부분 결과: 전체 시장 검색 미완료')
     if job['rows']:
         d=pd.DataFrame(job['rows']); hits=d[d['중복']>0].copy()
         st.write({k:int(d['검색식'].str.contains(k,regex=False).sum()) for k in selected})
