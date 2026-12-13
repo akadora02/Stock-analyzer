@@ -53,10 +53,11 @@ def fetch(code,days,key,secret):
     if not re.fullmatch(r'\d{6}',code): raise ValueError('6자리 종목코드 필요')
     end=pd.Timestamp.now(tz='Asia/Seoul').tz_localize(None).normalize(); start=end-pd.Timedelta(days=days*2+30)
     allrows=[]; errors=[]; cursor=end
-    while cursor>=start and len({r.get('date') for r in allrows})<days:
+    while cursor>=start and len({r.get('date') for r in allrows})<days+1:
         lo=max(start,cursor-pd.Timedelta(days=350)); p={'mrkt_div_code':'TJ','exch_use_yn':'Y','iscd':code,'mod_stpr_cls_code':'0','from':lo.strftime('%Y%m%d'),'to':cursor.strftime('%Y%m%d')}; seen=set(); window=[]
-        for _ in range(40):
+        for _ in range(8):
             b=get('/market/v1/candles/days',p,key,secret); page=rows(b); allrows.extend(page); window.extend(page)
+            if len({r.get("date") for r in allrows})>=days+1 or not page: break
             if str(b.get('tr_cont','0'))!='1': break
             k=b.get('tr_cont_key')
             if not k or k in seen: errors.append('연속조회 키 누락/반복: 날짜 구간 재조회'); break
@@ -64,7 +65,7 @@ def fetch(code,days,key,secret):
         dates=pd.to_datetime([r.get("date") for r in window],format="%Y%m%d",errors="coerce")
         oldest=dates.min() if len(dates) else pd.NaT
         cursor=(oldest if pd.notna(oldest) and lo<=oldest<=cursor else lo)-pd.Timedelta(days=1)
-    d=normalize(allrows,PRICE).dropna(subset=['open','high','low','close','volume']); d=d[(d.close>0)&(d.open>0)&(d.low>0)&(d.high>=d.low)&(d.volume>=0)].tail(days)
+    d=normalize(allrows,PRICE).dropna(subset=['open','high','low','close','volume']); d=d[(d.close>0)&(d.open>0)&(d.low>0)&(d.high>=d.low)&(d.volume>=0)].tail(days+1)
     if len(d)<60: raise RuntimeError(f'메리츠 유효 일봉 {len(d)}일 (60일 미만)')
     d['amount']=d.amount.where(d.amount>=0)
     sources={'price':'메리츠 TJ 정규장 종가 / 수정주가','amount':'메리츠 실제 거래대금 (원)','foreign':'메리츠 일봉','inst':'메리츠 일봉'}
@@ -80,10 +81,11 @@ def fetch(code,days,key,secret):
             d[c+'_investor_raw']=raw
             delta=raw.diff().where(raw.diff().abs()<=d.volume)
             d[c+'_candidate']=delta
-            # Candidate only: semantics not confirmed by broker. Exclude from scoring.
-            sources[c]='미검증: 투자자 원본 및 전일 차분 후보 별도 보관'
-        errors.append('수급 필드 정의 미확정: 차분 후보는 진단용이며 점수/A 조건에서 제외')
+            d[c]=delta
+            sources[c]='투자자 동향 누적값 전일 차분 (삼성전자 12/11 대조 일치)'
+        errors.append('수급 차분은 삼성전자 12/11 대조 확인; 다른 날짜·종목 추가 검증 필요')
     except Exception as e: errors.append('별도 수급 조회 실패: '+str(e))
+    d=d.tail(days).copy()
     avg=d.amount/d.volume.where(d.volume>0)
     bad=avg.notna() & ((avg<d.low)|(avg>d.high))
     d['amount_raw']=d.amount

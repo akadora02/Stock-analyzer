@@ -8,7 +8,7 @@ import analysis as A
 import data as D
 import meritz_api
 
-st.set_page_config(page_title="Stock Analyzer V3.3.3", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.3.4", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -103,7 +103,7 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V3.3.3")
+st.title("Stock Analyzer V3.3.4")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 with st.expander("메리츠 데이터 연결 확인", expanded=False):
     st.caption("조회 전용 · 국내 일봉/수급 메리츠 우선 · 미국 및 분봉 기존 Yahoo 유지")
@@ -240,7 +240,7 @@ with st.expander("데이터 수집 진단", expanded=True):
     st.caption('원본 수집 건수와 유효 수급 건수는 다를 수 있습니다.')
     candidate_cols=[c for c in df if c.endswith('_candidate') or c.endswith('_raw')]
     if candidate_cols:
-        st.caption('수급 차분 후보 및 원본 비교 (진단 전용, 매매 점수 미반영)')
+        st.caption('수급 원본 및 일별 차분 비교 (거래량 검증 통과분만 분석 반영)')
         st.dataframe(df[['volume']+candidate_cols].tail(10),use_container_width=True)
 
     st.dataframe(df.tail(10).rename(columns={'volume':'거래량','amount':'거래대금','foreign':'외국인','inst':'기관'}),use_container_width=True)
@@ -249,7 +249,8 @@ with st.expander("데이터 수집 진단", expanded=True):
         count = int(df[col].notna().sum()) if col in df else 0
         recent = int(df[col].tail(20).notna().sum()) if col in df else 0
         st.write(f"{label}: {count}/{len(df)}일, 최근 20일 {recent}/20일")
-        if count < len(df): st.warning(f"{label} 누락: 해당 조건은 확인 불가로 처리해야 합니다.")
+        if recent < 20: st.warning(f"{label} 최근 20일 일부 누락: 관련 조건 확인 제한")
+        elif count < len(df): st.caption(f"{label} 과거 일부 누락 (차분 첫날 포함 가능)")
     for err in diag.get('errors', []): st.warning(err)
     st.caption("삼성전자 진단은 자동 수집에 005930 입력. 누락값은 0으로 대체하지 않습니다.")
 
