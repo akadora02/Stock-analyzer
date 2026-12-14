@@ -1,6 +1,7 @@
 import pandas as pd
 import analysis as A
 import meritz_api
+import history_cache
 
 def universe(market):
     import FinanceDataReader as fdr
@@ -13,8 +14,8 @@ def universe(market):
     if d.empty: raise RuntimeError('종목 목록 없음')
     return d[['Code','Name','Market']].drop_duplicates('Code').sort_values('Code').to_dict('records')
 
-def scan_one(item, target, selected, key, secret):
-    d,_=meritz_api.fetch(item['Code'], 320,key,secret,min_bars=1)
+def scan_one(item, target, selected, key, secret, store=None):
+    d=history_cache.fetch(store,item['Code'],target,key,secret) if store is not None else meritz_api.fetch(item['Code'],320,key,secret,min_bars=1,end_date=target)[0]
     d=d.loc[d.index<=target]
     if d.empty or d.index[-1].normalize()!=target: raise RuntimeError('기준일 데이터 없음')
     n=len(d)

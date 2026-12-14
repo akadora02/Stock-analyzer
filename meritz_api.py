@@ -49,9 +49,9 @@ def normalize(items,mapping):
 
 PRICE={'date':'date','oprc':'open','hprc':'high','lprc':'low','stck_clpr':'close','acml_vol':'volume','acml_tr_pbmn':'amount','frgn_ntby_qty':'foreign','orgn_ntby_vol':'inst'}
 FLOW={'date':'date','frgn_ntby_vol':'foreign','orgn_ntby_vol':'inst'}
-def fetch(code,days,key,secret,min_bars=60):
+def fetch(code,days,key,secret,min_bars=60,end_date=None):
     if not re.fullmatch(r'\d{6}',code): raise ValueError('6자리 종목코드 필요')
-    end=pd.Timestamp.now(tz='Asia/Seoul').tz_localize(None).normalize(); start=end-pd.Timedelta(days=days*2+30)
+    end=pd.Timestamp.now(tz='Asia/Seoul').tz_localize(None).normalize() if end_date is None else pd.Timestamp(end_date).normalize(); start=end-pd.Timedelta(days=days*2+30)
     allrows=[]; errors=[]; cursor=end
     while cursor>=start and len({r.get('date') for r in allrows})<days+1:
         lo=max(start,cursor-pd.Timedelta(days=350)); p={'mrkt_div_code':'TJ','exch_use_yn':'Y','iscd':code,'mod_stpr_cls_code':'0','from':lo.strftime('%Y%m%d'),'to':cursor.strftime('%Y%m%d')}; seen=set(); window=[]

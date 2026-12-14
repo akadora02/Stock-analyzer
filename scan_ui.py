@@ -12,6 +12,7 @@ def render():
     market=st.radio('검색 시장',['전체','KOSPI','KOSDAQ'],horizontal=True)
     selected=st.multiselect('조건검색식',list('ABCDE'),default=list('ABCDE'))
     batch=st.number_input('한 번에 처리할 종목 수',min_value=10,max_value=300,value=50,step=10)
+    continuous=st.checkbox('남은 전체 종목 연속 검색 (화면 유지 필요)',value=False)
     st.caption('완료 종목은 즉시 저장. 신규 상장 반영은 종목 목록 새로고침으로 실행합니다.')
     url=str(st.secrets.get('SUPABASE_URL','')); token=str(st.secrets.get('SUPABASE_SERVICE_ROLE_KEY',''))
     if bool(url)!=bool(token): st.error('Supabase 설정 두 항목을 모두 입력하세요.'); return
@@ -46,9 +47,9 @@ def render():
         key=str(st.secrets.get('MERITZ_APP_KEY','')).strip(); secret=str(st.secrets.get('MERITZ_APP_SECRET','')).strip()
         if not key or not secret: st.error('메리츠 Secrets 필요'); return
         consecutive=0
-        for item in pending[:int(batch)]:
+        for item in pending if continuous else pending[:int(batch)]:
             try:
-                row=scanner.scan_one(item,target,list('ABCDE'),key,secret)
+                row=scanner.scan_one(item,target,list('ABCDE'),key,secret,store)
             except Exception as e:
                 err={'코드':item['Code'],'종목':item['Name'],'오류':str(e)[:500]}
                 errors.append(err); prior[item['Code']]=err
