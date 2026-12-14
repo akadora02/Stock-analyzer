@@ -8,7 +8,7 @@ import analysis as A
 import data as D
 import meritz_api
 
-st.set_page_config(page_title="Stock Analyzer V3.4", page_icon="📈", layout="centered")
+st.set_page_config(page_title="Stock Analyzer V3.4.2", page_icon="📈", layout="centered")
 
 UP, DOWN, NEU = "#d3302c", "#1d5bcc", "#8a94a3"
 tone = lambda s: "red" if s > 0 else "blue" if s < 0 else "gray"
@@ -103,7 +103,7 @@ def lookup(q: str):
 
 
 # ---------------- 입력 ----------------
-st.title("Stock Analyzer V3.4")
+st.title("Stock Analyzer V3.4.2")
 st.caption("빨강 = 상승·매수 우위 / 파랑 = 하락·매도 우위")
 with st.expander("메리츠 데이터 연결 확인", expanded=False):
     st.caption("조회 전용 · 국내 일봉/수급 메리츠 우선 · 미국 및 분봉 기존 Yahoo 유지")

@@ -49,7 +49,7 @@ def normalize(items,mapping):
 
 PRICE={'date':'date','oprc':'open','hprc':'high','lprc':'low','stck_clpr':'close','acml_vol':'volume','acml_tr_pbmn':'amount','frgn_ntby_qty':'foreign','orgn_ntby_vol':'inst'}
 FLOW={'date':'date','frgn_ntby_vol':'foreign','orgn_ntby_vol':'inst'}
-def fetch(code,days,key,secret):
+def fetch(code,days,key,secret,min_bars=60):
     if not re.fullmatch(r'\d{6}',code): raise ValueError('6자리 종목코드 필요')
     end=pd.Timestamp.now(tz='Asia/Seoul').tz_localize(None).normalize(); start=end-pd.Timedelta(days=days*2+30)
     allrows=[]; errors=[]; cursor=end
@@ -65,8 +65,9 @@ def fetch(code,days,key,secret):
         dates=pd.to_datetime([r.get("date") for r in window],format="%Y%m%d",errors="coerce")
         oldest=dates.min() if len(dates) else pd.NaT
         cursor=(oldest if pd.notna(oldest) and lo<=oldest<=cursor else lo)-pd.Timedelta(days=1)
+    if not allrows: raise RuntimeError("메리츠 일봉 응답 0건")
     d=normalize(allrows,PRICE).dropna(subset=['open','high','low','close','volume']); d=d[(d.close>0)&(d.open>0)&(d.low>0)&(d.high>=d.low)&(d.volume>=0)].tail(days+1)
-    if len(d)<60: raise RuntimeError(f'메리츠 유효 일봉 {len(d)}일 (60일 미만)')
+    if len(d)<min_bars: raise RuntimeError(f'메리츠 유효 일봉 {len(d)}일 ({min_bars}일 미만)')
     d['amount']=d.amount.where(d.amount>=0)
     sources={'price':'메리츠 TJ 정규장 종가 / 수정주가','amount':'메리츠 실제 거래대금 (원)','foreign':'메리츠 일봉','inst':'메리츠 일봉'}
     # Keep the two endpoints separate. Never splice cumulative and daily fields.
